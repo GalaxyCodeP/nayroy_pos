@@ -8,3 +8,9 @@
 -keep class kotlin.Result { *; }
 -keep class kotlin.Unit { *; }
 -keep class kotlinx.coroutines.** { *; }
+
+# Dart JNI looks up many kotlin stdlib classes by name (kotlin.Result$Failure, kotlin.Result$Companion, ...). Keep the whole stdlib.
+-keep class kotlin.** { *; }
+-keep interface kotlin.** { *; }
+-dontwarn kotlin.**
+-dontwarn kotlinx.coroutines.**

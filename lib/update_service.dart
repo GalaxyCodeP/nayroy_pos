@@ -29,8 +29,8 @@ class UpdateService {
 
   static const String _repoOwner = 'GalaxyCodeP';
   static const String _repoName = 'nayroy_pos';
-  static const String _fallbackVersionName = '1.0.3';
-  static const int _fallbackVersionCode = 3;
+  static const String _fallbackVersionName = '1.0.4';
+  static const int _fallbackVersionCode = 5;
   static const MethodChannel _channel = MethodChannel('com.example.nayroy_pos/updater');
 
   static Future<Map<String, dynamic>?> _getAppInfo() async {
