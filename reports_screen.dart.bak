@@ -1,0 +1,714 @@
+import 'dart:math' as math;
+import 'dart:ui' as ui;
+
+import 'package:flutter/material.dart';
+import 'package:intl/intl.dart';
+
+import 'database.dart';
+import 'models.dart';
+
+const _green = Color(0xFF22A06B);
+const _greenDark = Color(0xFF16794E);
+const _greenPale = Color(0xFFE6F6ED);
+const _pageBg = Color(0xFFF6F8F7);
+const _ink = Color(0xFF202923);
+const _muted = Color(0xFF748078);
+
+class ReportsScreen extends StatefulWidget {
+  const ReportsScreen({super.key});
+
+  @override
+  State<ReportsScreen> createState() => _ReportsScreenState();
+}
+
+class _ReportsScreenState extends State<ReportsScreen>
+    with SingleTickerProviderStateMixin {
+  late final TabController _tabs =
+      TabController(length: 3, vsync: this)..addListener(_onTabChanged);
+
+  DateTimeRange _range = DateTimeRange(
+    start: DateTime.now().subtract(const Duration(days: 30)),
+    end: DateTime.now(),
+  );
+  String _timeFilter = 'ตลอดทั้งวัน';
+  String _employeeFilter = 'พนักงานทั้งหมด';
+  String _chartMode = 'พื้นที่';
+  int? _hoverIndex;
+  bool _loading = true;
+
+  int _sales = 0;
+  int _refunds = 0;
+  int _discounts = 0;
+  int _net = 0;
+  int _profit = 0;
+  int _count = 0;
+  List<TopSeller> _top = [];
+  List<_ChartPoint> _points = [];
+
+  static const _timeOptions = ['ตลอดทั้งวัน', 'ช่วงเช้า', 'ช่วงบ่าย', 'ช่วงเย็น'];
+  static const _employeeOptions = ['พนักงานทั้งหมด'];
+
+  @override
+  void initState() {
+    super.initState();
+    _load();
+  }
+
+  @override
+  void dispose() {
+    _tabs.dispose();
+    super.dispose();
+  }
+
+  void _onTabChanged() {
+    if (_tabs.indexIsChanging) return;
+    final now = DateTime.now();
+    setState(() {
+      if (_tabs.index == 0) {
+        _range = DateTimeRange(
+          start: DateTime(now.year, now.month, now.day),
+          end: DateTime(now.year, now.month, now.day),
+        );
+      } else if (_tabs.index == 1) {
+        _range = DateTimeRange(
+          start: DateTime(now.year, now.month),
+          end: DateTime(now.year, now.month + 1).subtract(const Duration(days: 1)),
+        );
+      } else {
+        _range = DateTimeRange(
+          start: DateTime(now.year),
+          end: DateTime(now.year + 1).subtract(const Duration(days: 1)),
+        );
+      }
+    });
+    _load();
+  }
+
+  DateTime _dayStart(DateTime d) => DateTime(d.year, d.month, d.day);
+  DateTime _dayAfter(DateTime d) => _dayStart(d).add(const Duration(days: 1));
+
+  String _dateLabel(DateTime d) => DateFormat('d MMM yyyy', 'th').format(d);
+  String _rangeLabel() => '${_dateLabel(_range.start)} - ${_dateLabel(_range.end)}';
+
+  Future<void> _load() async {
+    if (!mounted) return;
+    setState(() => _loading = true);
+    try {
+      final db = await AppDatabase.instance.db;
+      final start = _dayStart(_range.start).millisecondsSinceEpoch;
+      final end = _dayAfter(_range.end).millisecondsSinceEpoch;
+      final rows = await db.rawQuery('''
+        SELECT id, created_at, total, subtotal, discount, status
+        FROM sales
+        WHERE created_at >= ? AND created_at < ?
+        ORDER BY created_at
+      ''', [start, end]);
+      final itemRows = await db.rawQuery('''
+        SELECT si.sale_id, si.name, si.qty, si.price, si.cost
+        FROM sale_items si JOIN sales s ON s.id = si.sale_id
+        WHERE s.created_at >= ? AND s.created_at < ?
+      ''', [start, end]);
+
+      final itemBySale = <int, List<Map<String, Object?>>>{};
+      for (final item in itemRows) {
+        final id = item['sale_id'] as int;
+        itemBySale.putIfAbsent(id, () => []).add(item);
+      }
+
+      var sales = 0;
+      var refunds = 0;
+      var discounts = 0;
+      var net = 0;
+      var profit = 0;
+      var count = 0;
+      final daily = <DateTime, int>{};
+      final sellerTotals = <String, _SellerAccumulator>{};
+
+      bool matchesTime(DateTime dt) {
+        switch (_timeFilter) {
+          case 'ช่วงเช้า':
+            return dt.hour >= 6 && dt.hour < 12;
+          case 'ช่วงบ่าย':
+            return dt.hour >= 12 && dt.hour < 17;
+          case 'ช่วงเย็น':
+            return dt.hour >= 17 && dt.hour < 24;
+          default:
+            return true;
+        }
+      }
+
+      for (final row in rows) {
+        final dt = DateTime.fromMillisecondsSinceEpoch(row['created_at'] as int);
+        if (!matchesTime(dt)) continue;
+        final status = row['status'] as String? ?? 'paid';
+        final total = row['total'] as int? ?? 0;
+        final id = row['id'] as int;
+        if (status == 'void') {
+          refunds += total;
+          continue;
+        }
+        if (status != 'paid') continue;
+        sales += row['subtotal'] as int? ?? total;
+        discounts += row['discount'] as int? ?? 0;
+        net += total;
+        count++;
+        daily[_dayStart(dt)] = (daily[_dayStart(dt)] ?? 0) + total;
+        for (final item in itemBySale[id] ?? const <Map<String, Object?>>[]) {
+          final qty = item['qty'] as int? ?? 0;
+          final itemPrice = item['price'] as int? ?? 0;
+          final itemCost = item['cost'] as int? ?? 0;
+          profit += (itemPrice - itemCost) * qty;
+          final name = item['name'] as String? ?? 'สินค้า';
+          final seller = sellerTotals.putIfAbsent(name, _SellerAccumulator.new);
+          seller.qty += qty;
+          seller.revenue += itemPrice * qty;
+        }
+      }
+
+      final sortedDays = daily.keys.toList()..sort();
+      final points = sortedDays
+          .map((d) => _ChartPoint(d, daily[d] ?? 0))
+          .toList();
+      final top = sellerTotals.entries.map((e) => TopSeller(
+        e.key, e.value.qty, e.value.revenue,
+      )).toList()
+        ..sort((a, b) => b.qty.compareTo(a.qty));
+      if (!mounted) return;
+      setState(() {
+        _sales = sales;
+        _refunds = refunds;
+        _discounts = discounts;
+        _net = net;
+        _profit = profit;
+        _count = count;
+        _points = points;
+        _top = top.take(20).toList();
+        _loading = false;
+      });
+    } catch (_) {
+      if (mounted) setState(() => _loading = false);
+    }
+  }
+
+  Future<void> _showDateRangePicker() async {
+    var start = _range.start;
+    var end = _range.end;
+    var choosingEnd = false;
+    final result = await showDialog<DateTimeRange>(
+      context: context,
+      builder: (dialogContext) => StatefulBuilder(
+        builder: (context, setDialogState) {
+          void preset(String key) {
+            final today = _dayStart(DateTime.now());
+            DateTime s;
+            DateTime e;
+            switch (key) {
+              case 'วันนี้':
+                s = today; e = today; break;
+              case 'เมื่อวานนี้':
+                s = today.subtract(const Duration(days: 1)); e = s; break;
+              case 'สัปดาห์นี้':
+                s = today.subtract(Duration(days: today.weekday - 1)); e = today; break;
+              case 'สัปดาห์ที่แล้ว':
+                e = today.subtract(Duration(days: today.weekday));
+                s = e.subtract(const Duration(days: 6)); break;
+              case 'เดือนนี้':
+                s = DateTime(today.year, today.month); e = today; break;
+              case 'เดือนที่แล้ว':
+                e = DateTime(today.year, today.month, 1).subtract(const Duration(days: 1));
+                s = DateTime(e.year, e.month, 1); break;
+              case '7 วันที่แล้ว':
+                s = today.subtract(const Duration(days: 6)); e = today; break;
+              default:
+                s = today.subtract(const Duration(days: 29)); e = today;
+            }
+            setDialogState(() { start = s; end = e; choosingEnd = false; });
+          }
+
+          final wide = MediaQuery.of(context).size.width >= 680;
+          return Dialog(
+            backgroundColor: Colors.white,
+            shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(18)),
+            child: ConstrainedBox(
+              constraints: BoxConstraints(maxWidth: 780, maxHeight: MediaQuery.of(context).size.height * .88),
+              child: Padding(
+                padding: const EdgeInsets.all(20),
+                child: Column(mainAxisSize: MainAxisSize.min, children: [
+                  Row(children: [
+                    const Expanded(child: Text('เลือกช่วงวันที่', style: TextStyle(fontSize: 20, fontWeight: FontWeight.w700, color: _ink))),
+                    IconButton(onPressed: () => Navigator.pop(dialogContext), icon: const Icon(Icons.close)),
+                  ]),
+                  const SizedBox(height: 12),
+                  Flexible(
+                    child: wide
+                      ? Row(crossAxisAlignment: CrossAxisAlignment.start, children: [
+                          Expanded(flex: 3, child: _calendarPanel(
+                            start: start, end: end, choosingEnd: choosingEnd,
+                            onDate: (d) => setDialogState(() {
+                              if (!choosingEnd) {
+                                start = d; if (end.isBefore(start)) end = start;
+                                choosingEnd = true;
+                              } else {
+                                end = d.isBefore(start) ? start : d;
+                                choosingEnd = false;
+                              }
+                            }),
+                          )),
+                          const SizedBox(width: 20),
+                          Expanded(flex: 2, child: _presets(preset)),
+                        ])
+                      : SingleChildScrollView(child: Column(children: [
+                          _calendarPanel(start: start, end: end, choosingEnd: choosingEnd,
+                            onDate: (d) => setDialogState(() {
+                              if (!choosingEnd) { start = d; if (end.isBefore(start)) end = start; choosingEnd = true; }
+                              else { end = d.isBefore(start) ? start : d; choosingEnd = false; }
+                            })),
+                          const SizedBox(height: 12),
+                          _presets(preset),
+                        ])),
+                  ),
+                  const SizedBox(height: 12),
+                  Container(
+                    width: double.infinity,
+                    padding: const EdgeInsets.all(10),
+                    decoration: BoxDecoration(color: _greenPale, borderRadius: BorderRadius.circular(10)),
+                    child: const Row(crossAxisAlignment: CrossAxisAlignment.start, children: [
+                      Icon(Icons.info_outline, color: _greenDark, size: 18),
+                      SizedBox(width: 8),
+                      Expanded(child: Text('เลือกช่วงวันที่ที่ต้องการดูข้อมูลการขาย ข้อมูลจะถูกกรองตามช่วงที่เลือก', style: TextStyle(color: _greenDark, fontSize: 12))),
+                    ]),
+                  ),
+                  const SizedBox(height: 14),
+                  Row(mainAxisAlignment: MainAxisAlignment.end, children: [
+                    TextButton(onPressed: () => Navigator.pop(dialogContext), child: const Text('ยกเลิก')),
+                    const SizedBox(width: 8),
+                    FilledButton(
+                      style: FilledButton.styleFrom(backgroundColor: _green, foregroundColor: Colors.white),
+                      onPressed: () => Navigator.pop(dialogContext, DateTimeRange(start: start, end: end)),
+                      child: const Text('เสร็จแล้ว'),
+                    ),
+                  ]),
+                ]),
+              ),
+            ),
+          );
+        },
+      ),
+    );
+    if (result != null && mounted) {
+      setState(() {
+        _range = result;
+      });
+      _load();
+    }
+  }
+
+  Widget _calendarPanel({
+    required DateTime start,
+    required DateTime end,
+    required bool choosingEnd,
+    required ValueChanged<DateTime> onDate,
+  }) => Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+    Text(choosingEnd ? 'เลือกวันสิ้นสุด' : 'เลือกวันเริ่มต้น', style: const TextStyle(color: _muted, fontWeight: FontWeight.w600)),
+    const SizedBox(height: 4),
+    Row(children: [
+      Expanded(child: _dateField('วันเริ่มต้น', start)),
+      const SizedBox(width: 8),
+      Expanded(child: _dateField('วันสิ้นสุด', end)),
+    ]),
+    const SizedBox(height: 4),
+    CalendarDatePicker(
+      initialDate: choosingEnd ? end : start,
+      firstDate: DateTime(2020),
+      lastDate: DateTime.now(),
+      onDateChanged: onDate,
+    ),
+  ]);
+
+  Widget _dateField(String label, DateTime value) => Container(
+    padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 9),
+    decoration: BoxDecoration(border: Border.all(color: const Color(0xFFDDE5DF)), borderRadius: BorderRadius.circular(9)),
+    child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+      Text(label, style: const TextStyle(fontSize: 11, color: _muted)),
+      const SizedBox(height: 3),
+      Text(DateFormat('dd/MM/yyyy').format(value), style: const TextStyle(fontWeight: FontWeight.w600, color: _ink)),
+    ]),
+  );
+
+  Widget _presets(ValueChanged<String> onSelect) => Column(
+    crossAxisAlignment: CrossAxisAlignment.start,
+    children: [
+      const Text('ช่วงเวลาลัด', style: TextStyle(fontWeight: FontWeight.w700, color: _ink)),
+      const SizedBox(height: 8),
+      for (final item in ['วันนี้', 'เมื่อวานนี้', 'สัปดาห์นี้', 'สัปดาห์ที่แล้ว', 'เดือนนี้', 'เดือนที่แล้ว', '7 วันที่แล้ว', '30 วันที่แล้ว'])
+        Padding(
+          padding: const EdgeInsets.only(bottom: 4),
+          child: SizedBox(
+            width: double.infinity,
+            child: TextButton(
+              style: TextButton.styleFrom(alignment: Alignment.centerLeft, foregroundColor: _greenDark, padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8)),
+              onPressed: () => onSelect(item),
+              child: Text(item),
+            ),
+          ),
+        ),
+    ],
+  );
+
+  void _shiftRange(int days) {
+    setState(() {
+      _range = DateTimeRange(
+        start: _range.start.add(Duration(days: days)),
+        end: _range.end.add(Duration(days: days)),
+      );
+    });
+    _load();
+  }
+
+  Widget _filterBar(bool compact) {
+    final dateButton = OutlinedButton.icon(
+      style: OutlinedButton.styleFrom(
+        foregroundColor: _ink,
+        side: const BorderSide(color: Color(0xFFDCE4DE)),
+        padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 14),
+        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
+      ),
+      onPressed: _showDateRangePicker,
+      icon: const Icon(Icons.calendar_month_outlined, color: _greenDark),
+      label: Text(_rangeLabel(), maxLines: 1, overflow: TextOverflow.ellipsis),
+    );
+    final arrows = Row(mainAxisSize: MainAxisSize.min, children: [
+      IconButton(tooltip: 'ช่วงก่อนหน้า', onPressed: () => _shiftRange(-_range.end.difference(_range.start).inDays - 1), icon: const Icon(Icons.chevron_left)),
+      IconButton(tooltip: 'ช่วงถัดไป', onPressed: () => _shiftRange(_range.end.difference(_range.start).inDays + 1), icon: const Icon(Icons.chevron_right)),
+    ]);
+    Widget dropdown(String label, String value, List<String> values, ValueChanged<String?> onChanged) =>
+      InputDecorator(
+        decoration: InputDecoration(labelText: label, isDense: true, border: OutlineInputBorder(borderRadius: BorderRadius.circular(10), borderSide: const BorderSide(color: Color(0xFFDCE4DE))), contentPadding: const EdgeInsets.symmetric(horizontal: 12, vertical: 4)),
+        child: DropdownButtonHideUnderline(child: DropdownButton<String>(
+          value: value, isExpanded: true, isDense: true,
+          items: values.map((v) => DropdownMenuItem(value: v, child: Text(v, overflow: TextOverflow.ellipsis))).toList(),
+          onChanged: onChanged,
+        )),
+      );
+    if (compact) {
+      return Column(children: [
+        Row(children: [Expanded(child: dateButton), arrows]),
+        const SizedBox(height: 10),
+        Row(children: [
+          Expanded(child: dropdown('ช่วงเวลา', _timeFilter, _timeOptions, (v) { if (v != null) { setState(() => _timeFilter = v); _load(); } })),
+          const SizedBox(width: 10),
+          Expanded(child: dropdown('พนักงาน', _employeeFilter, _employeeOptions, (v) { if (v != null) setState(() => _employeeFilter = v); })),
+        ]),
+      ]);
+    }
+    return Row(children: [
+      Expanded(flex: 3, child: dateButton),
+      arrows,
+      const SizedBox(width: 10),
+      Expanded(flex: 2, child: dropdown('ช่วงเวลา', _timeFilter, _timeOptions, (v) { if (v != null) { setState(() => _timeFilter = v); _load(); } })),
+      const SizedBox(width: 10),
+      Expanded(flex: 2, child: dropdown('พนักงาน', _employeeFilter, _employeeOptions, (v) { if (v != null) setState(() => _employeeFilter = v); })),
+    ]);
+  }
+
+  Widget _kpi(String label, int value, IconData icon, {Color? valueColor, bool selected = false, String? note}) =>
+    Container(
+      constraints: const BoxConstraints(minWidth: 150),
+      padding: const EdgeInsets.all(16),
+      decoration: BoxDecoration(
+        color: Colors.white,
+        borderRadius: BorderRadius.circular(14),
+        border: Border.all(color: selected ? _green : const Color(0xFFE5EBE7), width: selected ? 1.5 : 1),
+        boxShadow: const [BoxShadow(color: Color(0x08000000), blurRadius: 10, offset: Offset(0, 3))],
+      ),
+      child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+        Row(children: [
+          Expanded(child: Text(label, style: const TextStyle(color: _muted, fontSize: 13, fontWeight: FontWeight.w600))),
+          Icon(icon, size: 18, color: selected ? _green : _muted),
+        ]),
+        const SizedBox(height: 12),
+        Text('฿${money(value, always2: true)}', style: TextStyle(fontSize: 19, fontWeight: FontWeight.w800, color: valueColor ?? _ink), maxLines: 1, overflow: TextOverflow.ellipsis),
+        if (note != null) ...[
+          const SizedBox(height: 6),
+          Text(note, style: TextStyle(fontSize: 11, color: valueColor ?? _muted)),
+        ],
+      ]),
+    );
+
+  Widget _chart() {
+    final fmt = NumberFormat.compact(locale: 'en');
+    return Container(
+      padding: const EdgeInsets.all(20),
+      decoration: BoxDecoration(color: Colors.white, border: Border.all(color: const Color(0xFFE5EBE7)), borderRadius: BorderRadius.circular(16)),
+      child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+        Row(children: [
+          const Expanded(child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+            Text('แนวโน้มยอดขาย', style: TextStyle(fontSize: 17, fontWeight: FontWeight.w800, color: _ink)),
+            SizedBox(height: 4),
+            Text('ยอดขายสุทธิแยกตามวัน', style: TextStyle(fontSize: 12, color: _muted)),
+          ])),
+          SegmentedButton<String>(
+            segments: const [
+              ButtonSegment(value: 'พื้นที่', label: Text('พื้นที่')),
+              ButtonSegment(value: 'เส้น', label: Text('เส้น')),
+            ],
+            selected: {_chartMode},
+            showSelectedIcon: false,
+            style: const ButtonStyle(visualDensity: VisualDensity.compact),
+            onSelectionChanged: (s) => setState(() => _chartMode = s.first),
+          ),
+        ]),
+        const SizedBox(height: 20),
+        if (_points.isEmpty)
+          const SizedBox(height: 190, child: Center(child: Text('ยังไม่มีข้อมูลการขายในช่วงนี้', style: TextStyle(color: _muted))))
+        else
+          SizedBox(
+            height: 220,
+            width: double.infinity,
+            child: LayoutBuilder(builder: (context, constraints) {
+              final hover = _hoverIndex != null && _hoverIndex! < _points.length
+                  ? _hoverIndex!
+                  : -1;
+              return MouseRegion(
+                onHover: (event) {
+                  if (_points.isEmpty) return;
+                  final plotWidth = constraints.maxWidth - 56;
+                  final ratio = ((event.localPosition.dx - 48) / (plotWidth <= 0 ? 1 : plotWidth)).clamp(0.0, 1.0);
+                  final index = _points.length == 1 ? 0 : (ratio * (_points.length - 1)).round();
+                  if (_hoverIndex != index) setState(() => _hoverIndex = index);
+                },
+                onExit: (_) => setState(() => _hoverIndex = null),
+                child: Stack(clipBehavior: Clip.none, children: [
+                  Positioned.fill(child: CustomPaint(
+                    painter: _SalesChartPainter(
+                      points: _points,
+                      fillArea: _chartMode == 'พื้นที่',
+                      numberFormat: fmt,
+                      selectedIndex: hover,
+                    ),
+                  )),
+                  if (hover >= 0)
+                    Positioned(
+                      top: 0,
+                      left: (48 + (constraints.maxWidth - 56) * ( _points.length == 1 ? 0.5 : hover / (_points.length - 1)) - 82).clamp(0.0, constraints.maxWidth - 164),
+                      child: IgnorePointer(child: Container(
+                        padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
+                        decoration: BoxDecoration(color: const Color(0xFF20352A), borderRadius: BorderRadius.circular(8), boxShadow: const [BoxShadow(color: Color(0x22000000), blurRadius: 8)]),
+                        child: Column(crossAxisAlignment: CrossAxisAlignment.start, mainAxisSize: MainAxisSize.min, children: [
+                          Text(DateFormat('EEEE dd MMM', 'th').format(_points[hover].date), style: const TextStyle(color: Colors.white70, fontSize: 11)),
+                          Text('฿${money(_points[hover].value, always2: true)}', style: const TextStyle(color: Colors.white, fontWeight: FontWeight.w800, fontSize: 13)),
+                        ]),
+                      )),
+                    ),
+                ]),
+              );
+            }),
+          ),
+        if (_points.isNotEmpty) ...[
+          const SizedBox(height: 8),
+          Row(children: [
+            const Icon(Icons.circle, size: 8, color: _green),
+            const SizedBox(width: 6),
+            const Text('ยอดขาย', style: TextStyle(color: _muted, fontSize: 12)),
+            const Spacer(),
+            Text('${_points.length} วันมีรายการ', style: const TextStyle(color: _muted, fontSize: 12)),
+          ]),
+        ],
+      ]),
+    );
+  }
+
+  Widget _buildBody(bool compact) => RefreshIndicator(
+    onRefresh: _load,
+    child: ListView(
+      physics: const AlwaysScrollableScrollPhysics(),
+      padding: EdgeInsets.all(compact ? 12 : 22),
+      children: [
+        _filterBar(compact),
+        const SizedBox(height: 18),
+        if (compact)
+          Column(children: [
+            _kpi('ยอดขาย', _sales, Icons.point_of_sale, valueColor: _greenDark, note: '$_count บิล'),
+            const SizedBox(height: 10),
+            _kpi('คืนเงิน', _refunds, Icons.assignment_return, valueColor: Colors.red.shade700),
+            const SizedBox(height: 10),
+            _kpi('ส่วนลด', _discounts, Icons.sell_outlined),
+            const SizedBox(height: 10),
+            _kpi('ยอดขายสุทธิ', _net, Icons.account_balance_wallet_outlined, valueColor: _greenDark),
+            const SizedBox(height: 10),
+            _kpi('กำไรรวม', _profit, Icons.trending_up, valueColor: _greenDark, selected: true),
+          ])
+        else
+          Row(crossAxisAlignment: CrossAxisAlignment.start, children: [
+            Expanded(child: _kpi('ยอดขาย', _sales, Icons.point_of_sale, valueColor: _greenDark, note: '$_count บิล')),
+            const SizedBox(width: 12),
+            Expanded(child: _kpi('คืนเงิน', _refunds, Icons.assignment_return, valueColor: Colors.red.shade700)),
+            const SizedBox(width: 12),
+            Expanded(child: _kpi('ส่วนลด', _discounts, Icons.sell_outlined)),
+            const SizedBox(width: 12),
+            Expanded(child: _kpi('ยอดขายสุทธิ', _net, Icons.account_balance_wallet_outlined, valueColor: _greenDark)),
+            const SizedBox(width: 12),
+            Expanded(child: _kpi('กำไรรวม', _profit, Icons.trending_up, valueColor: _greenDark, selected: true)),
+          ]),
+        const SizedBox(height: 18),
+        _chart(),
+        const SizedBox(height: 22),
+        const Text('สินค้าขายดีที่สุด 20 อันดับ', style: TextStyle(fontSize: 18, fontWeight: FontWeight.w800, color: _ink)),
+        const SizedBox(height: 10),
+        Container(
+          decoration: BoxDecoration(color: Colors.white, border: Border.all(color: const Color(0xFFE5EBE7)), borderRadius: BorderRadius.circular(14)),
+          child: _top.isEmpty
+            ? const Padding(padding: EdgeInsets.all(28), child: Center(child: Text('ยังไม่มีข้อมูลการขายในช่วงนี้', style: TextStyle(color: _muted))))
+            : Column(children: [
+                for (var i = 0; i < _top.length; i++) ...[
+                  if (i > 0) const Divider(height: 1, indent: 16, endIndent: 16),
+                  ListTile(
+                    leading: CircleAvatar(radius: 17, backgroundColor: _greenPale, child: Text('${i + 1}', style: const TextStyle(color: _greenDark, fontWeight: FontWeight.w700))),
+                    title: Text(_top[i].name, maxLines: 1, overflow: TextOverflow.ellipsis),
+                    subtitle: Text('จำนวน ${_top[i].qty} ชิ้น', style: const TextStyle(color: _muted)),
+                    trailing: Text('฿${money(_top[i].revenue)}', style: const TextStyle(fontWeight: FontWeight.w700, color: _ink)),
+                  ),
+                ],
+              ]),
+        ),
+        const SizedBox(height: 24),
+      ],
+    ),
+  );
+
+  @override
+  Widget build(BuildContext context) {
+    final compact = MediaQuery.of(context).size.width < 850;
+    return Scaffold(
+      backgroundColor: _pageBg,
+      appBar: AppBar(
+        backgroundColor: _greenDark,
+        foregroundColor: Colors.white,
+        elevation: 0,
+        title: const Text('ยอดขาย', style: TextStyle(color: Colors.white, fontWeight: FontWeight.w800)),
+        actions: [
+          IconButton(tooltip: 'รีเฟรช', onPressed: _load, icon: const Icon(Icons.refresh, color: Colors.white)),
+          const SizedBox(width: 8),
+        ],
+        bottom: TabBar(
+          controller: _tabs,
+          labelColor: Colors.white,
+          unselectedLabelColor: Colors.white70,
+          indicatorColor: Colors.white,
+          indicatorWeight: 3,
+          tabs: const [
+            Tab(text: 'รายวัน'),
+            Tab(text: 'รายเดือน'),
+            Tab(text: 'รายปี'),
+          ],
+        ),
+      ),
+      body: _loading
+        ? const Center(child: CircularProgressIndicator(color: _green))
+        : _buildBody(compact),
+    );
+  }
+}
+
+class _SellerAccumulator {
+  int qty = 0;
+  int revenue = 0;
+}
+
+class _ChartPoint {
+  final DateTime date;
+  final int value;
+  const _ChartPoint(this.date, this.value);
+}
+
+class _SalesChartPainter extends CustomPainter {
+  final List<_ChartPoint> points;
+  final bool fillArea;
+  final NumberFormat numberFormat;
+  final int selectedIndex;
+
+  _SalesChartPainter({
+    required this.points,
+    required this.fillArea,
+    required this.numberFormat,
+    this.selectedIndex = -1,
+  });
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    const left = 48.0;
+    const right = 8.0;
+    const top = 12.0;
+    const bottom = 28.0;
+    final chart = Rect.fromLTRB(left, top, size.width - right, size.height - bottom);
+    final maxValue = math.max(1, points.map((p) => p.value).fold<int>(0, math.max)).toDouble();
+    final gridPaint = Paint()..color = const Color(0xFFEAF0EC)..strokeWidth = 1;
+    final labelStyle = const TextStyle(color: _muted, fontSize: 10);
+    final labelPainter = TextPainter(textDirection: ui.TextDirection.ltr);
+    for (var i = 0; i <= 4; i++) {
+      final y = chart.top + chart.height * i / 4;
+      canvas.drawLine(Offset(chart.left, y), Offset(chart.right, y), gridPaint);
+      final value = maxValue * (4 - i) / 4;
+      labelPainter.text = TextSpan(text: numberFormat.format(value / 100), style: labelStyle);
+      labelPainter.layout(maxWidth: left - 6);
+      labelPainter.paint(canvas, Offset(0, y - labelPainter.height / 2));
+    }
+    final coords = <Offset>[];
+    for (var i = 0; i < points.length; i++) {
+      final x = points.length == 1 ? chart.center.dx : chart.left + chart.width * i / (points.length - 1);
+      final y = chart.bottom - chart.height * points[i].value / maxValue;
+      coords.add(Offset(x, y));
+    }
+    if (coords.isEmpty) return;
+    final line = Path()..moveTo(coords.first.dx, coords.first.dy);
+    for (var i = 1; i < coords.length; i++) {
+      line.lineTo(coords[i].dx, coords[i].dy);
+    }
+    if (fillArea) {
+      final area = Path.from(line)
+        ..lineTo(coords.last.dx, chart.bottom)
+        ..lineTo(coords.first.dx, chart.bottom)
+        ..close();
+      canvas.drawPath(area, Paint()..shader = const LinearGradient(
+        colors: [Color(0x5522A06B), Color(0x0522A06B)],
+        begin: Alignment.topCenter, end: Alignment.bottomCenter,
+      ).createShader(chart));
+    }
+    canvas.drawPath(line, Paint()
+      ..color = _green
+      ..strokeWidth = 2.5
+      ..style = PaintingStyle.stroke
+      ..strokeCap = StrokeCap.round
+      ..strokeJoin = StrokeJoin.round);
+    final pointPaint = Paint()..color = _green;
+    final whitePaint = Paint()..color = Colors.white;
+    for (var i = 0; i < coords.length; i++) {
+      final p = coords[i];
+      if (i == selectedIndex) {
+        canvas.drawCircle(p, 7, Paint()..color = _green.withValues(alpha: 0.18));
+        canvas.drawCircle(p, 5.5, whitePaint);
+        canvas.drawCircle(p, 3.5, pointPaint);
+      } else {
+        canvas.drawCircle(p, 4.5, whitePaint);
+        canvas.drawCircle(p, 3, pointPaint);
+      }
+    }
+    final labelIndices = points.length <= 6
+      ? List<int>.generate(points.length, (i) => i)
+      : <int>{0, points.length ~/ 3, (points.length * 2) ~/ 3, points.length - 1}.toList()..sort();
+    for (final i in labelIndices) {
+      final date = DateFormat('d MMM', 'th').format(points[i].date);
+      labelPainter.text = TextSpan(text: date, style: labelStyle);
+      labelPainter.layout(maxWidth: 58);
+      var x = coords[i].dx - labelPainter.width / 2;
+      x = x.clamp(chart.left, chart.right - labelPainter.width).toDouble();
+      labelPainter.paint(canvas, Offset(x, chart.bottom + 7));
+    }
+  }
+
+  @override
+  bool shouldRepaint(covariant _SalesChartPainter oldDelegate) =>
+      oldDelegate.points != points ||
+      oldDelegate.fillArea != fillArea ||
+      oldDelegate.selectedIndex != selectedIndex;
+}

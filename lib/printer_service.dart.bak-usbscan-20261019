@@ -1,0 +1,327 @@
+import 'dart:async';
+import 'dart:io';
+import 'dart:math' as math;
+import 'dart:ui' as ui;
+
+import 'package:flutter/material.dart';
+import 'package:intl/intl.dart';
+import 'package:print_bluetooth_thermal/print_bluetooth_thermal.dart';
+import 'package:unified_esc_pos_printer/unified_esc_pos_printer.dart';
+
+import 'models.dart';
+import 'settings_service.dart';
+
+class PrinterException implements Exception {
+  final String message;
+  PrinterException(this.message);
+  @override
+  String toString() => message;
+}
+
+class _RLine {
+  final String left;
+  final String right;
+  final bool bold;
+  final double scale;
+  final TextAlign align;
+  final bool divider;
+  const _RLine(this.left,
+      {this.right = '',
+      this.bold = false,
+      this.scale = 1,
+      this.align = TextAlign.left})
+      : divider = false;
+  const _RLine.divider()
+      : left = '',
+        right = '',
+        bold = false,
+        scale = 1,
+        align = TextAlign.left,
+        divider = true;
+}
+
+/// พิมพ์ใบเสร็จแบบ "ภาพ" (raster) ผ่าน ESC/POS
+/// -> ภาษาไทยขึ้นถูกต้องทุกรุ่น ไม่ต้องตั้ง code page ของเครื่องพิมพ์
+class PrinterService {
+  final SettingsService settings;
+  PrinterService(this.settings);
+
+  Future<void> _queue = Future.value();
+
+  Future<T> _enqueue<T>(Future<T> Function() job) {
+    final c = Completer<T>();
+    _queue = _queue.then((_) async {
+      try {
+        c.complete(await job());
+      } catch (e, st) {
+        c.completeError(e, st);
+      }
+    });
+    return c.future;
+  }
+
+  // ---------- คำสั่งระดับสูง ----------
+
+  Future<void> printReceipt(Sale sale, List<SaleItem> items,
+      {bool openDrawer = false}) async {
+    final bytes = <int>[
+      ..._init,
+      if (openDrawer) ..._kick,
+      ...await _rasterize(_receiptLines(sale, items)),
+      ..._feedCut,
+    ];
+    await _enqueue(() => _send(bytes));
+  }
+
+  Future<void> openDrawer() => _enqueue(() => _send([..._init, ..._kick]));
+
+  Future<void> testPrint() async {
+    final lines = [
+      _RLine(settings.shopName,
+          bold: true, scale: 1.3, align: TextAlign.center),
+      const _RLine('ทดสอบเครื่องพิมพ์ / Printer test', align: TextAlign.center),
+      const _RLine.divider(),
+      const _RLine('สวัสดี ภาษาไทยแสดงผลถูกต้อง'),
+      const _RLine('นมสด 1 ลิตร', right: '45.00'),
+      const _RLine('ไข่ไก่ เบอร์ 2 (แผง)', right: '120.00'),
+      const _RLine.divider(),
+      const _RLine('รวม', right: '165.00', bold: true),
+    ];
+    final bytes = [..._init, ...await _rasterize(lines), ..._feedCut];
+    await _enqueue(() => _send(bytes));
+  }
+
+  /// รายชื่ออุปกรณ์บลูทูธที่จับคู่ไว้แล้ว (Android)
+  Future<List<BluetoothInfo>> pairedBluetooth() async {
+    return PrintBluetoothThermal.pairedBluetooths;
+  }
+
+  /// Scan USB devices supported by the package. Android will request USB
+  /// permission when connecting; discovery alone does not prove ESC/POS support.
+  Future<List<UsbPrinterDevice>> scanUsbPrinters() async {
+    final manager = PrinterManager();
+    try {
+      final devices = await manager.scanPrinters(
+        timeout: const Duration(seconds: 5),
+        types: {PrinterConnectionType.usb},
+      );
+      return devices.whereType<UsbPrinterDevice>().toList();
+    } finally {
+      await manager.dispose();
+    }
+  }
+
+  Future<void> _sendUsb(List<int> bytes) async {
+    if (settings.usbIdentifier.isEmpty) {
+      throw PrinterException('ยังไม่ได้เลือกเครื่องพิมพ์ USB — ไปที่ ตั้งค่า แล้วค้นหา USB');
+    }
+    final manager = PrinterManager();
+    try {
+      final devices = await manager.scanPrinters(
+        timeout: const Duration(seconds: 5),
+        types: {PrinterConnectionType.usb},
+      );
+      final matches = devices.whereType<UsbPrinterDevice>().where(
+        (d) => d.identifier == settings.usbIdentifier,
+      );
+      if (matches.isEmpty) {
+        throw PrinterException('ไม่พบเครื่องพิมพ์ USB ที่เลือก ตรวจสาย OTG และไฟเครื่องพิมพ์');
+      }
+      await manager.connect(matches.first);
+      await manager.printBytes(bytes);
+      await manager.waitWriteComplete();
+    } on PrinterException catch (e) {
+      throw PrinterException('USB Printer: ${e.message}');
+    } finally {
+      await manager.disconnect();
+      await manager.dispose();
+    }
+  }
+
+  // ---------- ESC/POS ----------
+
+  static const _init = [0x1B, 0x40];
+  // เปิดลิ้นชัก: ESC p m t1 t2 (ลองทั้ง pin 2 และ pin 5)
+  static const _kick = [0x1B, 0x70, 0x00, 0x19, 0xFA, 0x1B, 0x70, 0x01, 0x19, 0xFA];
+  // เลื่อนกระดาษ 4 บรรทัด แล้วตัด
+  static const _feedCut = [0x1B, 0x64, 0x04, 0x1D, 0x56, 0x42, 0x00];
+
+  List<_RLine> _receiptLines(Sale sale, List<SaleItem> items) {
+    final f = DateFormat('dd/MM/yyyy HH:mm');
+    String m(int v) => money(v, always2: true);
+    return [
+      _RLine(settings.shopName,
+          bold: true, scale: 1.35, align: TextAlign.center),
+      if (settings.address.isNotEmpty)
+        _RLine(settings.address, scale: 0.85, align: TextAlign.center),
+      if (settings.phone.isNotEmpty)
+        _RLine('โทร ${settings.phone}', scale: 0.85, align: TextAlign.center),
+      const _RLine.divider(),
+      _RLine('ใบเสร็จรับเงิน #${sale.receiptNo}', bold: true),
+      _RLine(f.format(sale.createdAt), scale: 0.9),
+      const _RLine.divider(),
+      for (final it in items) ...[
+        _RLine(it.name),
+        _RLine('   ${it.qty} x ${m(it.price)}', right: m(it.total), scale: 0.9),
+      ],
+      const _RLine.divider(),
+      if (sale.discount > 0) ...[
+        _RLine('รวมเงิน', right: m(sale.subtotal)),
+        _RLine('ส่วนลด', right: '-${m(sale.discount)}'),
+      ],
+      _RLine('รวมทั้งสิ้น', right: m(sale.total), bold: true, scale: 1.3),
+      _RLine(sale.methodLabel, right: m(sale.received)),
+      if (sale.method == 'cash') _RLine('เงินทอน', right: m(sale.change)),
+      const _RLine.divider(),
+      if (settings.footer.isNotEmpty)
+        _RLine(settings.footer, align: TextAlign.center),
+    ];
+  }
+
+  Future<List<int>> _rasterize(List<_RLine> lines) async {
+    final w = settings.paperDots;
+    final base = w > 400 ? 26.0 : 22.0;
+    final draws = <void Function(Canvas)>[];
+    double y = 6;
+
+    for (final l in lines) {
+      if (l.divider) {
+        final yy = y + 5;
+        draws.add((c) => c.drawLine(
+            Offset(0, yy),
+            Offset(w.toDouble(), yy),
+            Paint()
+              ..color = Colors.black
+              ..strokeWidth = 2));
+        y += 12;
+        continue;
+      }
+      final style = TextStyle(
+        color: Colors.black,
+        fontSize: base * l.scale,
+        fontWeight: l.bold ? FontWeight.w800 : FontWeight.w500,
+        height: 1.25,
+      );
+      final yy = y;
+      if (l.right.isNotEmpty) {
+        final rp = TextPainter(
+            text: TextSpan(text: l.right, style: style),
+            textDirection: ui.TextDirection.ltr)
+          ..layout();
+        final lp = TextPainter(
+            text: TextSpan(text: l.left, style: style),
+            textDirection: ui.TextDirection.ltr)
+          ..layout(maxWidth: math.max(40, w - rp.width - 12));
+        draws.add((c) {
+          lp.paint(c, Offset(0, yy));
+          rp.paint(c, Offset(w - rp.width, yy));
+        });
+        y += math.max(lp.height, rp.height);
+      } else {
+        final tp = TextPainter(
+            text: TextSpan(text: l.left, style: style),
+            textAlign: l.align,
+            textDirection: ui.TextDirection.ltr)
+          ..layout(minWidth: w.toDouble(), maxWidth: w.toDouble());
+        draws.add((c) => tp.paint(c, Offset(0, yy)));
+        y += tp.height;
+      }
+    }
+
+    final h = (y + 12).ceil();
+    final rec = ui.PictureRecorder();
+    final canvas = Canvas(rec);
+    canvas.drawRect(Rect.fromLTWH(0, 0, w.toDouble(), h.toDouble()),
+        Paint()..color = Colors.white);
+    for (final d in draws) {
+      d(canvas);
+    }
+    final img = await rec.endRecording().toImage(w, h);
+    final bd = await img.toByteData(format: ui.ImageByteFormat.rawRgba);
+    final px = bd!.buffer.asUint8List();
+
+    final bpr = w ~/ 8;
+    const band = 192;
+    final out = <int>[];
+    for (var y0 = 0; y0 < h; y0 += band) {
+      final bh = math.min(band, h - y0);
+      out.addAll([
+        0x1D, 0x76, 0x30, 0x00, // GS v 0
+        bpr & 0xFF, (bpr >> 8) & 0xFF,
+        bh & 0xFF, (bh >> 8) & 0xFF,
+      ]);
+      for (var row = y0; row < y0 + bh; row++) {
+        for (var xb = 0; xb < bpr; xb++) {
+          var byte = 0;
+          for (var bit = 0; bit < 8; bit++) {
+            final i = (row * w + xb * 8 + bit) * 4;
+            final lum = (px[i] * 299 + px[i + 1] * 587 + px[i + 2] * 114) ~/ 1000;
+            if (lum < 170) byte |= 0x80 >> bit;
+          }
+          out.add(byte);
+        }
+      }
+    }
+    return out;
+  }
+
+  // ---------- ส่งข้อมูลไปเครื่องพิมพ์ ----------
+
+  Future<void> _send(List<int> bytes) async {
+    switch (settings.printerType) {
+      case PrinterType.none:
+        throw PrinterException('ยังไม่ได้ตั้งค่าเครื่องพิมพ์ (ไปที่ ตั้งค่า)');
+      case PrinterType.lan:
+        await _sendLan(bytes);
+      case PrinterType.bluetooth:
+        await _sendBluetooth(bytes);
+      case PrinterType.usb:
+        await _sendUsb(bytes);
+    }
+  }
+
+  Future<void> _sendLan(List<int> bytes) async {
+    if (settings.lanIp.isEmpty) {
+      throw PrinterException('ยังไม่ได้ใส่ IP เครื่องพิมพ์');
+    }
+    Socket? s;
+    try {
+      s = await Socket.connect(settings.lanIp, settings.lanPort,
+          timeout: const Duration(seconds: 4));
+      s.add(bytes);
+      await s.flush();
+      await Future.delayed(const Duration(milliseconds: 300));
+    } on SocketException catch (e) {
+      throw PrinterException('เชื่อมต่อเครื่องพิมพ์ไม่ได้: ${e.message}');
+    } on TimeoutException {
+      throw PrinterException('เครื่องพิมพ์ไม่ตอบสนอง (timeout)');
+    } finally {
+      await s?.close();
+    }
+  }
+
+  Future<void> _sendBluetooth(List<int> bytes) async {
+    if (settings.btMac.isEmpty) {
+      throw PrinterException('ยังไม่ได้เลือกเครื่องพิมพ์บลูทูธ');
+    }
+    var ok = await PrintBluetoothThermal.connectionStatus;
+    if (!ok) {
+      ok = await PrintBluetoothThermal.connect(
+          macPrinterAddress: settings.btMac);
+      if (!ok) {
+        throw PrinterException(
+            'เชื่อมต่อบลูทูธไม่ได้ — เปิดเครื่องพิมพ์และจับคู่ในตั้งค่า Android ก่อน');
+      }
+    }
+    const chunk = 2048;
+    for (var i = 0; i < bytes.length; i += chunk) {
+      final end = math.min(i + chunk, bytes.length);
+      final res = await PrintBluetoothThermal.writeBytes(bytes.sublist(i, end));
+      if (!res) {
+        throw PrinterException('ส่งข้อมูลไปเครื่องพิมพ์ไม่สำเร็จ');
+      }
+      await Future.delayed(const Duration(milliseconds: 20));
+    }
+  }
+}
+

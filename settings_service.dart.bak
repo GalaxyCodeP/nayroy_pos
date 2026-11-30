@@ -1,0 +1,60 @@
+import 'package:flutter/foundation.dart';
+import 'package:shared_preferences/shared_preferences.dart';
+
+enum PrinterType { none, lan, bluetooth }
+
+class SettingsService extends ChangeNotifier {
+  late SharedPreferences _p;
+
+  String shopName = 'ร้านของฉัน';
+  String address = '';
+  String phone = '';
+  String footer = 'ขอบคุณที่อุดหนุนค่ะ';
+  String promptPayId = '';
+
+  PrinterType printerType = PrinterType.none;
+  String lanIp = '';
+  int lanPort = 9100;
+  String btMac = '';
+  String btName = '';
+  int paperMm = 58; // 58 หรือ 80
+  bool autoPrint = true;
+  bool openDrawerOnCash = true;
+
+  int get paperDots => paperMm == 80 ? 576 : 384;
+
+  Future<void> load() async {
+    _p = await SharedPreferences.getInstance();
+    shopName = _p.getString('shopName') ?? shopName;
+    address = _p.getString('address') ?? address;
+    phone = _p.getString('phone') ?? phone;
+    footer = _p.getString('footer') ?? footer;
+    promptPayId = _p.getString('promptPayId') ?? promptPayId;
+    printerType = PrinterType.values[(_p.getInt('printerType') ?? 0)
+        .clamp(0, PrinterType.values.length - 1)];
+    lanIp = _p.getString('lanIp') ?? lanIp;
+    lanPort = _p.getInt('lanPort') ?? lanPort;
+    btMac = _p.getString('btMac') ?? btMac;
+    btName = _p.getString('btName') ?? btName;
+    paperMm = _p.getInt('paperMm') ?? paperMm;
+    autoPrint = _p.getBool('autoPrint') ?? autoPrint;
+    openDrawerOnCash = _p.getBool('openDrawerOnCash') ?? openDrawerOnCash;
+  }
+
+  Future<void> save() async {
+    await _p.setString('shopName', shopName);
+    await _p.setString('address', address);
+    await _p.setString('phone', phone);
+    await _p.setString('footer', footer);
+    await _p.setString('promptPayId', promptPayId);
+    await _p.setInt('printerType', printerType.index);
+    await _p.setString('lanIp', lanIp);
+    await _p.setInt('lanPort', lanPort);
+    await _p.setString('btMac', btMac);
+    await _p.setString('btName', btName);
+    await _p.setInt('paperMm', paperMm);
+    await _p.setBool('autoPrint', autoPrint);
+    await _p.setBool('openDrawerOnCash', openDrawerOnCash);
+    notifyListeners();
+  }
+}

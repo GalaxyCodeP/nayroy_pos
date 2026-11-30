@@ -1,0 +1,380 @@
+import 'dart:async';
+import 'dart:io';
+import 'dart:math' as math;
+import 'dart:ui' as ui;
+
+import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
+import 'package:intl/intl.dart';
+import 'package:print_bluetooth_thermal/print_bluetooth_thermal.dart';
+import 'package:unified_esc_pos_printer/unified_esc_pos_printer.dart';
+
+import 'models.dart';
+import 'settings_service.dart';
+
+class PrinterException implements Exception {
+  final String message;
+  PrinterException(this.message);
+  @override
+  String toString() => message;
+}
+
+class _RLine {
+  final String left;
+  final String right;
+  final bool bold;
+  final double scale;
+  final TextAlign align;
+  final bool divider;
+  const _RLine(this.left,
+      {this.right = '',
+      this.bold = false,
+      this.scale = 1,
+      this.align = TextAlign.left})
+      : divider = false;
+  const _RLine.divider()
+      : left = '',
+        right = '',
+        bold = false,
+        scale = 1,
+        align = TextAlign.left,
+        divider = true;
+}
+
+/// à¸žà¸´à¸¡à¸žà¹Œà¹ƒà¸šà¹€à¸ªà¸£à¹‡à¸ˆà¹à¸šà¸š "à¸ à¸²à¸ž" (raster) à¸œà¹ˆà¸²à¸™ ESC/POS
+/// -> à¸ à¸²à¸©à¸²à¹„à¸—à¸¢à¸‚à¸¶à¹‰à¸™à¸–à¸¹à¸à¸•à¹‰à¸­à¸‡à¸—à¸¸à¸à¸£à¸¸à¹ˆà¸™ à¹„à¸¡à¹ˆà¸•à¹‰à¸­à¸‡à¸•à¸±à¹‰à¸‡ code page à¸‚à¸­à¸‡à¹€à¸„à¸£à¸·à¹ˆà¸­à¸‡à¸žà¸´à¸¡à¸žà¹Œ
+class PrinterService {
+  final SettingsService settings;
+  PrinterService(this.settings);
+
+  Future<void> _queue = Future.value();
+
+  Future<T> _enqueue<T>(Future<T> Function() job) {
+    final c = Completer<T>();
+    _queue = _queue.then((_) async {
+      try {
+        c.complete(await job());
+      } catch (e, st) {
+        c.completeError(e, st);
+      }
+    });
+    return c.future;
+  }
+
+  // ---------- à¸„à¸³à¸ªà¸±à¹ˆà¸‡à¸£à¸°à¸”à¸±à¸šà¸ªà¸¹à¸‡ ----------
+
+  Future<void> printReceipt(Sale sale, List<SaleItem> items,
+      {bool openDrawer = false}) async {
+    final bytes = <int>[
+      ..._init,
+      if (openDrawer) ..._kick,
+      ...await _rasterize(_receiptLines(sale, items)),
+      ..._feedCut,
+    ];
+    await _enqueue(() => _send(bytes));
+  }
+
+  Future<void> openDrawer() => _enqueue(() => _send([..._init, ..._kick]));
+
+  Future<void> testPrint() async {
+    final lines = [
+      _RLine(settings.shopName,
+          bold: true, scale: 1.3, align: TextAlign.center),
+      const _RLine('à¸—à¸”à¸ªà¸­à¸šà¹€à¸„à¸£à¸·à¹ˆà¸­à¸‡à¸žà¸´à¸¡à¸žà¹Œ / Printer test', align: TextAlign.center),
+      const _RLine.divider(),
+      const _RLine('à¸ªà¸§à¸±à¸ªà¸”à¸µ à¸ à¸²à¸©à¸²à¹„à¸—à¸¢à¹à¸ªà¸”à¸‡à¸œà¸¥à¸–à¸¹à¸à¸•à¹‰à¸­à¸‡'),
+      const _RLine('à¸™à¸¡à¸ªà¸” 1 à¸¥à¸´à¸•à¸£', right: '45.00'),
+      const _RLine('à¹„à¸‚à¹ˆà¹„à¸à¹ˆ à¹€à¸šà¸­à¸£à¹Œ 2 (à¹à¸œà¸‡)', right: '120.00'),
+      const _RLine.divider(),
+      const _RLine('à¸£à¸§à¸¡', right: '165.00', bold: true),
+    ];
+    final bytes = [..._init, ...await _rasterize(lines), ..._feedCut];
+    await _enqueue(() => _send(bytes));
+  }
+
+  /// à¸£à¸²à¸¢à¸Šà¸·à¹ˆà¸­à¸­à¸¸à¸›à¸à¸£à¸“à¹Œà¸šà¸¥à¸¹à¸—à¸¹à¸˜à¸—à¸µà¹ˆà¸ˆà¸±à¸šà¸„à¸¹à¹ˆà¹„à¸§à¹‰à¹à¸¥à¹‰à¸§ (Android)
+  Future<List<BluetoothInfo>> pairedBluetooth() async {
+    return PrintBluetoothThermal.pairedBluetooths;
+  }
+
+  /// Scan USB devices supported by the package. Android will request USB
+  /// permission when connecting; discovery alone does not prove ESC/POS support.
+  Future<List<UsbPrinterDevice>> scanUsbPrinters() async {
+    final manager = PrinterManager();
+    try {
+      final devices = await manager.scanPrinters(
+        timeout: const Duration(seconds: 5),
+        types: {PrinterConnectionType.usb},
+      );
+      final found = <String, UsbPrinterDevice>{
+        for (final d in devices.whereType<UsbPrinterDevice>()) d.identifier: d,
+      };
+
+      // unified_esc_pos_printer scans Android USB through usb_serial only,
+      // which can miss ordinary USB Printer Class (interface 0x07) devices.
+      // Query the plugin's native UsbManager list as a second discovery path.
+      if (Platform.isAndroid) {
+        try {
+          const channel = MethodChannel(
+            'com.elriztechnology.unified_esc_pos_printer/methods',
+          );
+          final raw = await channel.invokeMethod<List<dynamic>>('usbListDevices');
+          for (final item in raw ?? const <dynamic>[]) {
+            if (item is! Map) continue;
+            // TEMP diagnostic discovery: show every Android UsbManager device,
+            // not just interface class 0x07, so we can inspect the real descriptors.
+            final vid = item['vid'];
+            final pid = item['pid'];
+            if (vid is! num || pid is! num) continue;
+            final id = '${vid.toInt()}:${pid.toInt()}';
+            final product = (item['productName'] as String?)?.trim() ?? '';
+            final manufacturer = (item['manufacturerName'] as String?)?.trim() ?? '';
+            final rawClasses = item['interfaceClasses'];
+            final classes = rawClasses is List
+                ? rawClasses.map((v) => v.toString()).join(',')
+                : 'unknown';
+            final printerClass = item['hasPrinterClass'] == true;
+            final permission = item['hasPermission'] == true;
+            final label = [
+              product.isEmpty ? 'USB device' : product,
+              if (manufacturer.isNotEmpty) manufacturer,
+              'VID ${vid.toInt().toRadixString(16).padLeft(4, '0').toUpperCase()}',
+              'PID ${pid.toInt().toRadixString(16).padLeft(4, '0').toUpperCase()}',
+              'IF [$classes]',
+              printerClass ? 'PrinterClass' : 'non-printer-class',
+              permission ? 'permission=yes' : 'permission=no',
+            ].join(' | ');
+            found[id] = UsbPrinterDevice(
+              name: label,
+              identifier: id,
+              usbPlatform: UsbPlatform.android,
+            );
+          }
+        } on PlatformException catch (e) {
+          debugPrint('Native USB discovery unavailable: ${e.code} ${e.message}');
+        } catch (e) {
+          debugPrint('Native USB discovery failed: $e');
+        }
+      }
+      return found.values.toList();
+    } finally {
+      await manager.dispose();
+    }
+  }
+
+  Future<void> _sendUsb(List<int> bytes) async {
+    if (settings.usbIdentifier.isEmpty) {
+      throw PrinterException('à¸¢à¸±à¸‡à¹„à¸¡à¹ˆà¹„à¸”à¹‰à¹€à¸¥à¸·à¸­à¸à¹€à¸„à¸£à¸·à¹ˆà¸­à¸‡à¸žà¸´à¸¡à¸žà¹Œ USB â€” à¹„à¸›à¸—à¸µà¹ˆ à¸•à¸±à¹‰à¸‡à¸„à¹ˆà¸² à¹à¸¥à¹‰à¸§à¸„à¹‰à¸™à¸«à¸² USB');
+    }
+    final manager = PrinterManager();
+    try {
+      final devices = await manager.scanPrinters(
+        timeout: const Duration(seconds: 5),
+        types: {PrinterConnectionType.usb},
+      );
+      final matches = devices.whereType<UsbPrinterDevice>().where(
+        (d) => d.identifier == settings.usbIdentifier,
+      );
+      if (matches.isEmpty) {
+        throw PrinterException('à¹„à¸¡à¹ˆà¸žà¸šà¹€à¸„à¸£à¸·à¹ˆà¸­à¸‡à¸žà¸´à¸¡à¸žà¹Œ USB à¸—à¸µà¹ˆà¹€à¸¥à¸·à¸­à¸ à¸•à¸£à¸§à¸ˆà¸ªà¸²à¸¢ OTG à¹à¸¥à¸°à¹„à¸Ÿà¹€à¸„à¸£à¸·à¹ˆà¸­à¸‡à¸žà¸´à¸¡à¸žà¹Œ');
+      }
+      await manager.connect(matches.first);
+      await manager.printBytes(bytes);
+      await manager.waitWriteComplete();
+    } on PrinterException catch (e) {
+      throw PrinterException('USB Printer: ${e.message}');
+    } finally {
+      await manager.disconnect();
+      await manager.dispose();
+    }
+  }
+
+  // ---------- ESC/POS ----------
+
+  static const _init = [0x1B, 0x40];
+  // à¹€à¸›à¸´à¸”à¸¥à¸´à¹‰à¸™à¸Šà¸±à¸: ESC p m t1 t2 (à¸¥à¸­à¸‡à¸—à¸±à¹‰à¸‡ pin 2 à¹à¸¥à¸° pin 5)
+  static const _kick = [0x1B, 0x70, 0x00, 0x19, 0xFA, 0x1B, 0x70, 0x01, 0x19, 0xFA];
+  // à¹€à¸¥à¸·à¹ˆà¸­à¸™à¸à¸£à¸°à¸”à¸²à¸© 4 à¸šà¸£à¸£à¸—à¸±à¸” à¹à¸¥à¹‰à¸§à¸•à¸±à¸”
+  static const _feedCut = [0x1B, 0x64, 0x04, 0x1D, 0x56, 0x42, 0x00];
+
+  List<_RLine> _receiptLines(Sale sale, List<SaleItem> items) {
+    final f = DateFormat('dd/MM/yyyy HH:mm');
+    String m(int v) => money(v, always2: true);
+    return [
+      _RLine(settings.shopName,
+          bold: true, scale: 1.35, align: TextAlign.center),
+      if (settings.address.isNotEmpty)
+        _RLine(settings.address, scale: 0.85, align: TextAlign.center),
+      if (settings.phone.isNotEmpty)
+        _RLine('à¹‚à¸—à¸£ ${settings.phone}', scale: 0.85, align: TextAlign.center),
+      const _RLine.divider(),
+      _RLine('à¹ƒà¸šà¹€à¸ªà¸£à¹‡à¸ˆà¸£à¸±à¸šà¹€à¸‡à¸´à¸™ #${sale.receiptNo}', bold: true),
+      _RLine(f.format(sale.createdAt), scale: 0.9),
+      const _RLine.divider(),
+      for (final it in items) ...[
+        _RLine(it.name),
+        _RLine('   ${it.qty} x ${m(it.price)}', right: m(it.total), scale: 0.9),
+      ],
+      const _RLine.divider(),
+      if (sale.discount > 0) ...[
+        _RLine('à¸£à¸§à¸¡à¹€à¸‡à¸´à¸™', right: m(sale.subtotal)),
+        _RLine('à¸ªà¹ˆà¸§à¸™à¸¥à¸”', right: '-${m(sale.discount)}'),
+      ],
+      _RLine('à¸£à¸§à¸¡à¸—à¸±à¹‰à¸‡à¸ªà¸´à¹‰à¸™', right: m(sale.total), bold: true, scale: 1.3),
+      _RLine(sale.methodLabel, right: m(sale.received)),
+      if (sale.method == 'cash') _RLine('à¹€à¸‡à¸´à¸™à¸—à¸­à¸™', right: m(sale.change)),
+      const _RLine.divider(),
+      if (settings.footer.isNotEmpty)
+        _RLine(settings.footer, align: TextAlign.center),
+    ];
+  }
+
+  Future<List<int>> _rasterize(List<_RLine> lines) async {
+    final w = settings.paperDots;
+    final base = w > 400 ? 26.0 : 22.0;
+    final draws = <void Function(Canvas)>[];
+    double y = 6;
+
+    for (final l in lines) {
+      if (l.divider) {
+        final yy = y + 5;
+        draws.add((c) => c.drawLine(
+            Offset(0, yy),
+            Offset(w.toDouble(), yy),
+            Paint()
+              ..color = Colors.black
+              ..strokeWidth = 2));
+        y += 12;
+        continue;
+      }
+      final style = TextStyle(
+        color: Colors.black,
+        fontSize: base * l.scale,
+        fontWeight: l.bold ? FontWeight.w800 : FontWeight.w500,
+        height: 1.25,
+      );
+      final yy = y;
+      if (l.right.isNotEmpty) {
+        final rp = TextPainter(
+            text: TextSpan(text: l.right, style: style),
+            textDirection: ui.TextDirection.ltr)
+          ..layout();
+        final lp = TextPainter(
+            text: TextSpan(text: l.left, style: style),
+            textDirection: ui.TextDirection.ltr)
+          ..layout(maxWidth: math.max(40, w - rp.width - 12));
+        draws.add((c) {
+          lp.paint(c, Offset(0, yy));
+          rp.paint(c, Offset(w - rp.width, yy));
+        });
+        y += math.max(lp.height, rp.height);
+      } else {
+        final tp = TextPainter(
+            text: TextSpan(text: l.left, style: style),
+            textAlign: l.align,
+            textDirection: ui.TextDirection.ltr)
+          ..layout(minWidth: w.toDouble(), maxWidth: w.toDouble());
+        draws.add((c) => tp.paint(c, Offset(0, yy)));
+        y += tp.height;
+      }
+    }
+
+    final h = (y + 12).ceil();
+    final rec = ui.PictureRecorder();
+    final canvas = Canvas(rec);
+    canvas.drawRect(Rect.fromLTWH(0, 0, w.toDouble(), h.toDouble()),
+        Paint()..color = Colors.white);
+    for (final d in draws) {
+      d(canvas);
+    }
+    final img = await rec.endRecording().toImage(w, h);
+    final bd = await img.toByteData(format: ui.ImageByteFormat.rawRgba);
+    final px = bd!.buffer.asUint8List();
+
+    final bpr = w ~/ 8;
+    const band = 192;
+    final out = <int>[];
+    for (var y0 = 0; y0 < h; y0 += band) {
+      final bh = math.min(band, h - y0);
+      out.addAll([
+        0x1D, 0x76, 0x30, 0x00, // GS v 0
+        bpr & 0xFF, (bpr >> 8) & 0xFF,
+        bh & 0xFF, (bh >> 8) & 0xFF,
+      ]);
+      for (var row = y0; row < y0 + bh; row++) {
+        for (var xb = 0; xb < bpr; xb++) {
+          var byte = 0;
+          for (var bit = 0; bit < 8; bit++) {
+            final i = (row * w + xb * 8 + bit) * 4;
+            final lum = (px[i] * 299 + px[i + 1] * 587 + px[i + 2] * 114) ~/ 1000;
+            if (lum < 170) byte |= 0x80 >> bit;
+          }
+          out.add(byte);
+        }
+      }
+    }
+    return out;
+  }
+
+  // ---------- à¸ªà¹ˆà¸‡à¸‚à¹‰à¸­à¸¡à¸¹à¸¥à¹„à¸›à¹€à¸„à¸£à¸·à¹ˆà¸­à¸‡à¸žà¸´à¸¡à¸žà¹Œ ----------
+
+  Future<void> _send(List<int> bytes) async {
+    switch (settings.printerType) {
+      case PrinterType.none:
+        throw PrinterException('à¸¢à¸±à¸‡à¹„à¸¡à¹ˆà¹„à¸”à¹‰à¸•à¸±à¹‰à¸‡à¸„à¹ˆà¸²à¹€à¸„à¸£à¸·à¹ˆà¸­à¸‡à¸žà¸´à¸¡à¸žà¹Œ (à¹„à¸›à¸—à¸µà¹ˆ à¸•à¸±à¹‰à¸‡à¸„à¹ˆà¸²)');
+      case PrinterType.lan:
+        await _sendLan(bytes);
+      case PrinterType.bluetooth:
+        await _sendBluetooth(bytes);
+      case PrinterType.usb:
+        await _sendUsb(bytes);
+    }
+  }
+
+  Future<void> _sendLan(List<int> bytes) async {
+    if (settings.lanIp.isEmpty) {
+      throw PrinterException('à¸¢à¸±à¸‡à¹„à¸¡à¹ˆà¹„à¸”à¹‰à¹ƒà¸ªà¹ˆ IP à¹€à¸„à¸£à¸·à¹ˆà¸­à¸‡à¸žà¸´à¸¡à¸žà¹Œ');
+    }
+    Socket? s;
+    try {
+      s = await Socket.connect(settings.lanIp, settings.lanPort,
+          timeout: const Duration(seconds: 4));
+      s.add(bytes);
+      await s.flush();
+      await Future.delayed(const Duration(milliseconds: 300));
+    } on SocketException catch (e) {
+      throw PrinterException('à¹€à¸Šà¸·à¹ˆà¸­à¸¡à¸•à¹ˆà¸­à¹€à¸„à¸£à¸·à¹ˆà¸­à¸‡à¸žà¸´à¸¡à¸žà¹Œà¹„à¸¡à¹ˆà¹„à¸”à¹‰: ${e.message}');
+    } on TimeoutException {
+      throw PrinterException('à¹€à¸„à¸£à¸·à¹ˆà¸­à¸‡à¸žà¸´à¸¡à¸žà¹Œà¹„à¸¡à¹ˆà¸•à¸­à¸šà¸ªà¸™à¸­à¸‡ (timeout)');
+    } finally {
+      await s?.close();
+    }
+  }
+
+  Future<void> _sendBluetooth(List<int> bytes) async {
+    if (settings.btMac.isEmpty) {
+      throw PrinterException('à¸¢à¸±à¸‡à¹„à¸¡à¹ˆà¹„à¸”à¹‰à¹€à¸¥à¸·à¸­à¸à¹€à¸„à¸£à¸·à¹ˆà¸­à¸‡à¸žà¸´à¸¡à¸žà¹Œà¸šà¸¥à¸¹à¸—à¸¹à¸˜');
+    }
+    var ok = await PrintBluetoothThermal.connectionStatus;
+    if (!ok) {
+      ok = await PrintBluetoothThermal.connect(
+          macPrinterAddress: settings.btMac);
+      if (!ok) {
+        throw PrinterException(
+            'à¹€à¸Šà¸·à¹ˆà¸­à¸¡à¸•à¹ˆà¸­à¸šà¸¥à¸¹à¸—à¸¹à¸˜à¹„à¸¡à¹ˆà¹„à¸”à¹‰ â€” à¹€à¸›à¸´à¸”à¹€à¸„à¸£à¸·à¹ˆà¸­à¸‡à¸žà¸´à¸¡à¸žà¹Œà¹à¸¥à¸°à¸ˆà¸±à¸šà¸„à¸¹à¹ˆà¹ƒà¸™à¸•à¸±à¹‰à¸‡à¸„à¹ˆà¸² Android à¸à¹ˆà¸­à¸™');
+      }
+    }
+    const chunk = 2048;
+    for (var i = 0; i < bytes.length; i += chunk) {
+      final end = math.min(i + chunk, bytes.length);
+      final res = await PrintBluetoothThermal.writeBytes(bytes.sublist(i, end));
+      if (!res) {
+        throw PrinterException('à¸ªà¹ˆà¸‡à¸‚à¹‰à¸­à¸¡à¸¹à¸¥à¹„à¸›à¹€à¸„à¸£à¸·à¹ˆà¸­à¸‡à¸žà¸´à¸¡à¸žà¹Œà¹„à¸¡à¹ˆà¸ªà¸³à¹€à¸£à¹‡à¸ˆ');
+      }
+      await Future.delayed(const Duration(milliseconds: 20));
+    }
+  }
+}
+
+
+

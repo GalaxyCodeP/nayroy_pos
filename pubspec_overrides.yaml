@@ -1,0 +1,3 @@
+dependency_overrides:
+  usb_serial:
+    path: packages/usb_serial
