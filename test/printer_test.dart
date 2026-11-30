@@ -99,7 +99,16 @@ void main() {
       ),
     );
     final connect = find.text('เชื่อมต่อ / เชื่อมต่อใหม่');
-    await tester.ensureVisible(connect);
+    await tester.scrollUntilVisible(
+      connect,
+      400,
+      scrollable: find
+          .descendant(
+            of: find.byType(ListView),
+            matching: find.byType(Scrollable),
+          )
+          .first,
+    );
     await tester.tap(connect);
     await tester.pumpAndSettle();
     expect(transport.connected, isTrue);

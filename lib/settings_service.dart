@@ -4,7 +4,10 @@ import 'package:shared_preferences/shared_preferences.dart';
 enum PrinterType { none, lan, bluetooth, usb }
 
 class SettingsService extends ChangeNotifier {
-  late SharedPreferences _p;
+  SharedPreferences? _p;
+
+  Future<SharedPreferences> _prefs() async =>
+      _p ??= await SharedPreferences.getInstance();
 
   String shopName = 'หลานนายร้อย';
   String logoPath = '';
@@ -49,44 +52,45 @@ class SettingsService extends ChangeNotifier {
   }
 
   Future<void> load() async {
-    _p = await SharedPreferences.getInstance();
-    shopName = _p.getString('shopName') ?? shopName;
+    final p = await _prefs();
+    shopName = p.getString('shopName') ?? shopName;
     // ชื่อเริ่มต้นเดิมที่เคยบันทึกไว้ -> เปลี่ยนเป็นชื่อร้านใหม่
     if (shopName == 'ร้านของฉัน' || shopName.trim().isEmpty) {
       shopName = 'หลานนายร้อย';
     }
-    address = _p.getString('address') ?? address;
-    logoPath = _p.getString('logoPath') ?? logoPath;
-    phone = _p.getString('phone') ?? phone;
-    footer = _p.getString('footer') ?? footer;
-    promptPayId = _p.getString('promptPayId') ?? promptPayId;
+    address = p.getString('address') ?? address;
+    logoPath = p.getString('logoPath') ?? logoPath;
+    phone = p.getString('phone') ?? phone;
+    footer = p.getString('footer') ?? footer;
+    promptPayId = p.getString('promptPayId') ?? promptPayId;
     printerType =
-        PrinterType.values[(_p.getInt('printerType') ?? 0).clamp(
+        PrinterType.values[(p.getInt('printerType') ?? 0).clamp(
           0,
           PrinterType.values.length - 1,
         )];
-    lanIp = _p.getString('lanIp') ?? lanIp;
-    lanPort = _p.getInt('lanPort') ?? lanPort;
-    btMac = _p.getString('btMac') ?? btMac;
-    btName = _p.getString('btName') ?? btName;
-    usbIdentifier = _p.getString('usbIdentifier') ?? usbIdentifier;
-    usbName = _p.getString('usbName') ?? usbName;
-    btBle = _p.getBool('btBle') ?? btBle;
-    bleServiceUuid = _p.getString('bleServiceUuid') ?? bleServiceUuid;
-    bleWriteUuid = _p.getString('bleWriteUuid') ?? bleWriteUuid;
-    escPosConfirmed = _p.getBool('escPosConfirmed') ?? escPosConfirmed;
-    cutterSupported = _p.getBool('cutterSupported') ?? cutterSupported;
-    drawerSupported = _p.getBool('drawerSupported') ?? drawerSupported;
-    drawerPin5 = _p.getBool('drawerPin5') ?? drawerPin5;
-    printerModel = _p.getString('printerModel') ?? printerModel;
-    paperMm = _p.getInt('paperMm') ?? paperMm;
-    autoPrint = _p.getBool('autoPrint') ?? autoPrint;
-    openDrawerOnCash = _p.getBool('openDrawerOnCash') ?? openDrawerOnCash;
+    lanIp = p.getString('lanIp') ?? lanIp;
+    lanPort = p.getInt('lanPort') ?? lanPort;
+    btMac = p.getString('btMac') ?? btMac;
+    btName = p.getString('btName') ?? btName;
+    usbIdentifier = p.getString('usbIdentifier') ?? usbIdentifier;
+    usbName = p.getString('usbName') ?? usbName;
+    btBle = p.getBool('btBle') ?? btBle;
+    bleServiceUuid = p.getString('bleServiceUuid') ?? bleServiceUuid;
+    bleWriteUuid = p.getString('bleWriteUuid') ?? bleWriteUuid;
+    escPosConfirmed = p.getBool('escPosConfirmed') ?? escPosConfirmed;
+    cutterSupported = p.getBool('cutterSupported') ?? cutterSupported;
+    drawerSupported = p.getBool('drawerSupported') ?? drawerSupported;
+    drawerPin5 = p.getBool('drawerPin5') ?? drawerPin5;
+    printerModel = p.getString('printerModel') ?? printerModel;
+    paperMm = p.getInt('paperMm') ?? paperMm;
+    autoPrint = p.getBool('autoPrint') ?? autoPrint;
+    openDrawerOnCash = p.getBool('openDrawerOnCash') ?? openDrawerOnCash;
   }
 
   /// คืนค่าโรงงาน: ล้างค่าที่บันทึกไว้ทั้งหมด แล้วกลับไปใช้ค่าเริ่มต้น
   Future<void> resetToDefaults() async {
-    await _p.clear();
+    final p = await _prefs();
+    await p.clear();
     shopName = 'หลานนายร้อย';
     logoPath = '';
     address = '';
@@ -115,30 +119,31 @@ class SettingsService extends ChangeNotifier {
   }
 
   Future<void> save() async {
-    await _p.setString('shopName', shopName);
-    await _p.setString('logoPath', logoPath);
-    await _p.setString('address', address);
-    await _p.setString('phone', phone);
-    await _p.setString('footer', footer);
-    await _p.setString('promptPayId', promptPayId);
-    await _p.setInt('printerType', printerType.index);
-    await _p.setString('lanIp', lanIp);
-    await _p.setInt('lanPort', lanPort);
-    await _p.setString('btMac', btMac);
-    await _p.setString('btName', btName);
-    await _p.setString('usbIdentifier', usbIdentifier);
-    await _p.setString('usbName', usbName);
-    await _p.setBool('btBle', btBle);
-    await _p.setString('bleServiceUuid', bleServiceUuid);
-    await _p.setString('bleWriteUuid', bleWriteUuid);
-    await _p.setBool('escPosConfirmed', escPosConfirmed);
-    await _p.setBool('cutterSupported', cutterSupported);
-    await _p.setBool('drawerSupported', drawerSupported);
-    await _p.setBool('drawerPin5', drawerPin5);
-    await _p.setString('printerModel', printerModel);
-    await _p.setInt('paperMm', paperMm);
-    await _p.setBool('autoPrint', autoPrint);
-    await _p.setBool('openDrawerOnCash', openDrawerOnCash);
+    final p = await _prefs();
+    await p.setString('shopName', shopName);
+    await p.setString('logoPath', logoPath);
+    await p.setString('address', address);
+    await p.setString('phone', phone);
+    await p.setString('footer', footer);
+    await p.setString('promptPayId', promptPayId);
+    await p.setInt('printerType', printerType.index);
+    await p.setString('lanIp', lanIp);
+    await p.setInt('lanPort', lanPort);
+    await p.setString('btMac', btMac);
+    await p.setString('btName', btName);
+    await p.setString('usbIdentifier', usbIdentifier);
+    await p.setString('usbName', usbName);
+    await p.setBool('btBle', btBle);
+    await p.setString('bleServiceUuid', bleServiceUuid);
+    await p.setString('bleWriteUuid', bleWriteUuid);
+    await p.setBool('escPosConfirmed', escPosConfirmed);
+    await p.setBool('cutterSupported', cutterSupported);
+    await p.setBool('drawerSupported', drawerSupported);
+    await p.setBool('drawerPin5', drawerPin5);
+    await p.setString('printerModel', printerModel);
+    await p.setInt('paperMm', paperMm);
+    await p.setBool('autoPrint', autoPrint);
+    await p.setBool('openDrawerOnCash', openDrawerOnCash);
     notifyListeners();
   }
 }

@@ -29,10 +29,19 @@ class UpdateService {
 
   static const String _repoOwner = 'GalaxyCodeP';
   static const String _repoName = 'nayroy_pos';
+  static const String _fallbackVersionName = '1.0.0';
+  static const int _fallbackVersionCode = 1;
   static const MethodChannel _channel = MethodChannel('com.example.nayroy_pos/updater');
 
   static Future<Map<String, dynamic>?> _getAppInfo() async {
-    if (kIsWeb || !Platform.isAndroid) return null;
+    if (kIsWeb) return null;
+    if (!Platform.isAndroid) {
+      return {
+        'versionName': _fallbackVersionName,
+        'versionCode': _fallbackVersionCode,
+        'cacheDir': Directory.systemTemp.path,
+      };
+    }
     final res = await _channel.invokeMapMethod<String, dynamic>('getAppInfo');
     return res;
   }
@@ -51,10 +60,18 @@ class UpdateService {
 
   /// ตรวจสอบเวอร์ชันล่าสุดจาก GitHub Releases
   /// คืนค่า AppUpdateInfo หากมีเวอร์ชันใหม่กว่า, หรือ null หากเป็นเวอร์ชันล่าสุดแล้ว
-  static Future<AppUpdateInfo?> checkForUpdate() async {
-    if (kIsWeb || !Platform.isAndroid) return null;
+  static Future<AppUpdateInfo?> checkForUpdate({
+    @visibleForTesting String? overrideCurrentVersion,
+    @visibleForTesting int? overrideCurrentCode,
+  }) async {
+    if (kIsWeb) return null;
 
-    final appInfo = await _getAppInfo();
+    final appInfo = overrideCurrentVersion != null
+        ? {
+            'versionName': overrideCurrentVersion,
+            'versionCode': overrideCurrentCode ?? 1,
+          }
+        : await _getAppInfo();
     if (appInfo == null) return null;
 
     final currentName = (appInfo['versionName'] as String? ?? '1.0.0').trim();
@@ -215,7 +232,7 @@ class UpdateService {
     BuildContext context, {
     bool silent = true,
   }) async {
-    if (kIsWeb || !Platform.isAndroid) return;
+    if (kIsWeb) return;
     final messenger = ScaffoldMessenger.maybeOf(context);
 
     try {
@@ -268,6 +285,12 @@ class _UpdateDialogState extends State<_UpdateDialog> {
   String _mb(int bytes) => (bytes / (1024 * 1024)).toStringAsFixed(1);
 
   Future<void> _startUpdate() async {
+    if (!Platform.isAndroid) {
+      setState(() {
+        _error = 'การดาวน์โหลดและติดตั้ง APK อัตโนมัติรองรับเฉพาะเครื่อง Android POS';
+      });
+      return;
+    }
     setState(() {
       _downloading = true;
       _error = null;
