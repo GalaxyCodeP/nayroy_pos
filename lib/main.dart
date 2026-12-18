@@ -1,3 +1,6 @@
+import 'lan.dart';
+import 'lan_screen.dart';
+
 import 'dart:io';
 
 import 'package:flutter/foundation.dart';
@@ -83,14 +86,30 @@ Future<void> main() async {
     debugPrint('SystemUiMode error: $e');
   }
 
-  runApp(MultiProvider(
-    providers: [
-      ChangeNotifierProvider.value(value: settings),
-      Provider(create: (_) => PrinterService(settings)),
-      ChangeNotifierProvider(create: (_) => PosState()),
-    ],
-    child: const NayRoyApp(),
-  ));
+  try {
+    await lan.init();
+  } catch (_) {
+    runApp(
+      const MaterialApp(
+        home: Scaffold(
+          body: Center(
+            child: Text('เปิดฐานข้อมูลไม่ได้ ห้ามล้างข้อมูลหรือถอนการติดตั้ง'),
+          ),
+        ),
+      ),
+    );
+    return;
+  }
+  runApp(
+    MultiProvider(
+      providers: [
+        ChangeNotifierProvider.value(value: settings),
+        Provider(create: (_) => PrinterService(settings)),
+        ChangeNotifierProvider(create: (_) => PosState()),
+      ],
+      child: const NayRoyApp(),
+    ),
+  );
 }
 
 class NayRoyApp extends StatelessWidget {
@@ -127,7 +146,8 @@ class _HomeShellState extends State<HomeShell> {
     super.initState();
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (mounted) {
-        UpdateService.checkAndPrompt(context);
+        if (!const bool.fromEnvironment('LAN_TRIAL'))
+          UpdateService.checkAndPrompt(context);
       }
     });
   }
@@ -145,39 +165,84 @@ class _HomeShellState extends State<HomeShell> {
   Widget build(BuildContext context) {
     final cartCount = context.select<PosState, int>((p) => p.count);
     return Scaffold(
-      body: Row(children: [
-        NavigationRail(
-          selectedIndex: _index,
-          labelType: NavigationRailLabelType.all,
-          onDestinationSelected: (i) => setState(() => _index = i),
-          leading: const Padding(
-            padding: EdgeInsets.symmetric(vertical: 12),
-            child: Icon(Icons.storefront, size: 32),
-          ),
-          destinations: [
-            NavigationRailDestination(
-              icon: Badge(
-                  isLabelVisible: cartCount > 0,
-                  label: Text('$cartCount'),
-                  child: const Icon(Icons.point_of_sale)),
-              label: const Text('ขาย'),
+      body: ValueListenableBuilder<bool>(
+        valueListenable: lan.locked,
+        builder: (context, locked, child) =>
+            AbsorbPointer(absorbing: locked, child: child),
+        child: Row(
+          children: [
+            NavigationRail(
+              selectedIndex: _index,
+              labelType: NavigationRailLabelType.all,
+              onDestinationSelected: (i) {
+                if (lan.client && (i == 1 || i == 2)) {
+                  ScaffoldMessenger.of(context).showSnackBar(
+                    const SnackBar(
+                      content: Text('จัดการสินค้าและหมวดหมู่ที่เครื่องหลัก'),
+                    ),
+                  );
+                  return;
+                }
+                setState(() => _index = i);
+              },
+              leading: ListenableBuilder(
+                listenable: lan,
+                builder: (ctx, _) => IconButton(
+                  tooltip: 'ซิงก์ Wi-Fi',
+                  onPressed: () async {
+                    if (_index != 5) setState(() => _index = 5);
+                    await Navigator.push(
+                      context,
+                      MaterialPageRoute(builder: (_) => const LanScreen()),
+                    );
+                  },
+                  icon: Icon(
+                    Icons.wifi,
+                    color: lan.client
+                        ? (lan.online ? Colors.green : Colors.red)
+                        : lan.server != null
+                        ? Colors.green
+                        : null,
+                  ),
+                ),
+              ),
+              destinations: [
+                NavigationRailDestination(
+                  icon: Badge(
+                    isLabelVisible: cartCount > 0,
+                    label: Text('$cartCount'),
+                    child: const Icon(Icons.point_of_sale),
+                  ),
+                  label: const Text('ขาย'),
+                ),
+                const NavigationRailDestination(
+                  icon: Icon(Icons.inventory_2),
+                  label: Text('สินค้า'),
+                ),
+                const NavigationRailDestination(
+                  icon: Icon(Icons.category),
+                  label: Text('หมวดหมู่'),
+                ),
+                const NavigationRailDestination(
+                  icon: Icon(Icons.analytics_outlined),
+                  label: Text('ยอดขาย'),
+                ),
+                const NavigationRailDestination(
+                  icon: Icon(Icons.receipt_long),
+                  label: Text('ประวัติ'),
+                ),
+                const NavigationRailDestination(
+                  icon: Icon(Icons.settings),
+                  label: Text('ตั้งค่า'),
+                ),
+              ],
             ),
-            const NavigationRailDestination(
-                icon: Icon(Icons.inventory_2), label: Text('สินค้า')),
-            const NavigationRailDestination(
-                icon: Icon(Icons.category), label: Text('หมวดหมู่')),
-            const NavigationRailDestination(
-                icon: Icon(Icons.analytics_outlined), label: Text('ยอดขาย')),
-            const NavigationRailDestination(
-                icon: Icon(Icons.receipt_long), label: Text('ประวัติ')),
-            const NavigationRailDestination(
-                icon: Icon(Icons.settings), label: Text('ตั้งค่า')),
+            const VerticalDivider(width: 1),
+            // ไม่ใช้ IndexedStack เพื่อให้ตัวดักสแกนทำงานเฉพาะหน้า "ขาย"
+            Expanded(child: _pages[_index]),
           ],
         ),
-        const VerticalDivider(width: 1),
-        // ไม่ใช้ IndexedStack เพื่อให้ตัวดักสแกนทำงานเฉพาะหน้า "ขาย"
-        Expanded(child: _pages[_index]),
-      ]),
+      ),
     );
   }
 }

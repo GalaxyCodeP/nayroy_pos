@@ -1,3 +1,6 @@
+import 'lan_screen.dart';
+import 'lan.dart';
+
 import 'dart:io';
 
 import 'package:file_picker/file_picker.dart';
@@ -93,7 +96,9 @@ class _SettingsScreenState extends State<SettingsScreen> {
       final file = res.single;
       final bytes = await file.readAsBytes();
       final dbPath = await getDatabasesPath();
-      final ext = p.extension(file.name).isEmpty ? '.png' : p.extension(file.name);
+      final ext = p.extension(file.name).isEmpty
+          ? '.png'
+          : p.extension(file.name);
       final destPath = p.join(dbPath, 'shop_logo$ext');
       await File(destPath).writeAsBytes(bytes);
       setState(() {
@@ -101,14 +106,16 @@ class _SettingsScreenState extends State<SettingsScreen> {
       });
       await s.save();
       if (mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          const SnackBar(content: Text('อัปเดตโลโก้ร้านแล้ว')),
-        );
+        ScaffoldMessenger.of(context)
+            .showSnackBar(const SnackBar(content: Text('อัปเดตโลโก้ร้านแล้ว')));
       }
     } catch (e) {
       if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(content: Text('เลือกรูปไม่สำเร็จ: $e'), backgroundColor: Colors.red.shade700),
+          SnackBar(
+            content: Text('เลือกรูปไม่สำเร็จ: $e'),
+            backgroundColor: Colors.red.shade700,
+          ),
         );
       }
     }
@@ -118,7 +125,9 @@ class _SettingsScreenState extends State<SettingsScreen> {
     if (s.logoPath.isNotEmpty) {
       final f = File(s.logoPath);
       if (await f.exists()) {
-        try { await f.delete(); } catch (_) {}
+        try {
+          await f.delete();
+        } catch (_) {}
       }
     }
     setState(() {
@@ -126,9 +135,8 @@ class _SettingsScreenState extends State<SettingsScreen> {
     });
     await s.save();
     if (mounted) {
-      ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(content: Text('ลบโลโก้ร้านแล้ว')),
-      );
+      ScaffoldMessenger.of(context)
+          .showSnackBar(const SnackBar(content: Text('ลบโลโก้ร้านแล้ว')));
     }
   }
 
@@ -246,6 +254,12 @@ class _SettingsScreenState extends State<SettingsScreen> {
   }
 
   Future<void> _factoryReset() async {
+    if (lan.client || lan.master) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('ปิดการรีเซ็ตขณะใช้ระบบ Wi-Fi')),
+      );
+      return;
+    }
     var wipeData = false;
     final confirm = TextEditingController();
     final ok = await showDialog<bool>(
@@ -276,10 +290,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
                   ),
                 ),
                 const Text('พิมพ์คำว่า "รีเซ็ต" เพื่อยืนยัน'),
-                TextField(
-                  controller: confirm,
-                  onChanged: (_) => setS(() {}),
-                ),
+                TextField(controller: confirm, onChanged: (_) => setS(() {})),
               ],
             ),
           ),
@@ -424,14 +435,26 @@ class _SettingsScreenState extends State<SettingsScreen> {
               child: ListView(
                 padding: const EdgeInsets.all(16),
                 children: [
+                  ListTile(
+                    leading: const Icon(Icons.wifi),
+                    title: const Text('ซิงก์ Wi-Fi และสำรองข้อมูล'),
+                    onTap: () => Navigator.push(
+                      context,
+                      MaterialPageRoute(builder: (_) => const LanScreen()),
+                    ),
+                  ),
                   section('ข้อมูลร้าน (แสดงบนใบเสร็จ)'),
                   const SizedBox(height: 4),
-                  if (s.logoPath.isNotEmpty && File(s.logoPath).existsSync()) ...[
+                  if (s.logoPath.isNotEmpty &&
+                      File(s.logoPath).existsSync()) ...[
                     Center(
                       child: Column(
                         children: [
                           Container(
-                            constraints: const BoxConstraints(maxHeight: 100, maxWidth: 200),
+                            constraints: const BoxConstraints(
+                              maxHeight: 100,
+                              maxWidth: 200,
+                            ),
                             padding: const EdgeInsets.all(6),
                             decoration: BoxDecoration(
                               border: Border.all(color: Colors.grey.shade400),
@@ -449,13 +472,21 @@ class _SettingsScreenState extends State<SettingsScreen> {
                             children: [
                               TextButton.icon(
                                 onPressed: _pickLogo,
-                                icon: const Icon(Icons.photo_outlined, size: 18),
+                                icon: const Icon(
+                                  Icons.photo_outlined,
+                                  size: 18,
+                                ),
                                 label: const Text('เปลี่ยนโลโก้'),
                               ),
                               TextButton.icon(
                                 onPressed: _removeLogo,
-                                style: TextButton.styleFrom(foregroundColor: Colors.red),
-                                icon: const Icon(Icons.delete_outline, size: 18),
+                                style: TextButton.styleFrom(
+                                  foregroundColor: Colors.red,
+                                ),
+                                icon: const Icon(
+                                  Icons.delete_outline,
+                                  size: 18,
+                                ),
                                 label: const Text('ลบโลโก้'),
                               ),
                             ],
@@ -469,7 +500,9 @@ class _SettingsScreenState extends State<SettingsScreen> {
                       child: OutlinedButton.icon(
                         onPressed: _pickLogo,
                         icon: const Icon(Icons.add_photo_alternate_outlined),
-                        label: const Text('อัปโหลดโลโก้ร้าน (พิมพ์ตรงกลางด้านบนสลิป)'),
+                        label: const Text(
+                          'อัปโหลดโลโก้ร้าน (พิมพ์ตรงกลางด้านบนสลิป)',
+                        ),
                       ),
                     ),
                   ],
@@ -755,7 +788,10 @@ class _SettingsScreenState extends State<SettingsScreen> {
                     alignment: Alignment.centerLeft,
                     child: OutlinedButton.icon(
                       onPressed: () => _run(
-                        () => UpdateService.checkAndPrompt(context, silent: false),
+                        () => UpdateService.checkAndPrompt(
+                          context,
+                          silent: false,
+                        ),
                       ),
                       icon: const Icon(Icons.system_update),
                       label: const Text('ตรวจสอบอัปเดต'),

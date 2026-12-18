@@ -12,8 +12,10 @@
     <uses-permission android:name="android.permission.WAKE_LOCK"/>
     <!-- USB OTG is optional: app remains usable on devices without USB host mode. -->
     <uses-feature android:name="android.hardware.usb.host" android:required="false"/>
+    <uses-permission android:name="android.permission.CAMERA"/>
+    <uses-feature android:name="android.hardware.camera" android:required="false"/>
     <application
-        android:label="NayRoy POS"
+        android:label="${posLabel}"
         android:name="${applicationName}"
         android:icon="@mipmap/ic_launcher">
         <activity
