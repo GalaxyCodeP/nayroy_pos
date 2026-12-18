@@ -10,6 +10,9 @@ import 'package:sqflite/sqflite.dart';
 
 import 'database.dart';
 import 'models.dart';
+import 'settings_service.dart';
+
+import 'package:path/path.dart' as path;
 
 typedef RowData = Map<String, dynamic>;
 const tables = [
@@ -32,6 +35,55 @@ bool privateIp(String ip) =>
 final lan = Lan();
 
 class Lan extends ChangeNotifier {
+  SettingsService settings = SettingsService();
+  String? syncError;
+  int _epoch = 0;
+  Future<bool>? _refresh;
+  String _logoHash = '';
+  Future<RowData> _profile(String? known) async {
+    final fields = settings.receiptProfile;
+    final logo = settings.logoPath;
+    if (logo.isEmpty || !await File(logo).exists())
+      return {...fields, 'logoHash': ''};
+    final bytes = await File(logo).readAsBytes();
+    if (bytes.length > 20 * 1024 * 1024)
+      throw StateError('โลโก้ใหญ่เกิน 20 MB กรุณาลดขนาดบนเครื่องหลัก');
+    final hash = sha256.convert(bytes).toString();
+    return {
+      ...fields,
+      'logoHash': hash,
+      if (known != hash) 'logo': base64Encode(bytes),
+    };
+  }
+
+  Future<void> _applyProfile(RowData data, int epoch) async {
+    final fields = {
+      for (final k in settings.receiptProfile.keys) k: data[k] as String,
+    };
+    final hash = data['logoHash'] as String;
+    String file = '';
+    if (hash.isNotEmpty) {
+      if (!RegExp(r'^[a-f0-9]{64}$').hasMatch(hash))
+        throw const FormatException();
+      if (data['logo'] != null) {
+        final bytes = base64Decode(data['logo'] as String);
+        if (sha256.convert(bytes).toString() != hash)
+          throw const FormatException();
+        file = path.join(await getDatabasesPath(), 'lan_logo_$hash');
+        await File(file).writeAsBytes(bytes, flush: true);
+      } else {
+        if (hash != _logoHash ||
+            settings.logoPath.isEmpty ||
+            !await File(settings.logoPath).exists())
+          throw const FormatException();
+        file = settings.logoPath;
+      }
+    }
+    if (epoch != _epoch || !client) return;
+    _logoHash = hash;
+    settings.useProfile({...fields, 'logoPath': file});
+  }
+
   final locked = ValueNotifier(false);
   final store = AppDatabase.instance;
   ServerSocket? server;
@@ -56,11 +108,12 @@ class Lan extends ChangeNotifier {
         } catch (_) {}
       }
       if (client) {
+        settings.useProfile({});
         unawaited(check());
       }
     }
     timer ??= Timer.periodic(const Duration(seconds: 6), (_) {
-      if (client && !busy) unawaited(check());
+      if (client && !busy && !locked.value) unawaited(check());
       if (master) notifyListeners();
     });
   }
@@ -68,6 +121,7 @@ class Lan extends ChangeNotifier {
   Future<void> configure(String ip, String secret) async {
     if ((pending != null && (ip.isEmpty || key != secret)) || busy)
       throw StateError('ตรวจสอบบิลค้างก่อน');
+    RowData? profile;
     if (ip.isNotEmpty) {
       if (!privateIp(ip) ||
           secret.length != 32 ||
@@ -76,7 +130,11 @@ class Lan extends ChangeNotifier {
         throw StateError('รหัสจับคู่ไม่ถูกต้อง หรือยังผูกกับร้านอื่น');
       if (!client && !(await empty(await db)))
         throw StateError('เครื่องนี้มีข้อมูลเดิม จึงไม่เปลี่ยนเป็นเครื่องรอง');
-      await request({'op': 'ping'}, ip, secret);
+      try {
+        profile = await request({'op': 'shop'}, ip, secret) as RowData;
+      } on Rejected catch (e) {
+        throw StateError('กรุณาใช้ 1.0.6 ขึ้นไปทั้งสองเครื่อง • ${e.message}');
+      }
     }
     await (await db).insert('lan_config', {
       'id': 1,
@@ -88,7 +146,16 @@ class Lan extends ChangeNotifier {
     server = null;
     host = ip;
     key = secret;
-    online = client;
+    _epoch++;
+    _refresh = null;
+    _logoHash = '';
+    syncError = null;
+    settings.useProfile(client ? <String, String>{} : null);
+    online = false;
+    if (profile != null) {
+      await _applyProfile(profile, _epoch);
+      online = true;
+    }
     if (master) await listen();
     notifyListeners();
   }
@@ -100,14 +167,32 @@ class Lan extends ChangeNotifier {
     notifyListeners();
   }
 
-  Future<bool> check() async {
-    if (!client) return true;
+  Future<bool> check() {
+    if (!client) return Future.value(true);
+    final epoch = _epoch;
+    return _refresh ??= _sync(epoch).whenComplete(() {
+      if (epoch == _epoch) _refresh = null;
+    });
+  }
+
+  Future<bool> _sync(int epoch) async {
+    String? error;
     try {
-      await call({'op': 'ping'});
-      online = true;
+      final existing = settings.logoPath;
+      final known = existing.isNotEmpty && File(existing).existsSync()
+          ? _logoHash
+          : '';
+      final data = await call({'op': 'shop', 'logoHash': known}) as RowData;
+      if (epoch != _epoch) return false;
+      await _applyProfile(data, epoch);
+    } on Rejected catch (e) {
+      error = 'ตรวจรุ่นเครื่องหลัก ต้องใช้ 1.0.6 ขึ้นไป • ${e.message}';
     } catch (_) {
-      online = false;
+      error = 'ซิงก์ข้อมูลร้านไม่ได้ ตรวจ Wi-Fi และเครื่องหลัก';
     }
+    if (epoch != _epoch) return false;
+    syncError = error;
+    online = error == null;
     notifyListeners();
     return online;
   }
@@ -128,6 +213,8 @@ class Lan extends ChangeNotifier {
   Future<dynamic> dispatch(RowData m) async {
     final d = await db;
     switch (m['op']) {
+      case 'shop':
+        return _profile(m['logoHash'] as String?);
       case 'ping':
         return true;
       case 'validate':

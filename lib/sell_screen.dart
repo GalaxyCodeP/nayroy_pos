@@ -224,7 +224,9 @@ class _SellScreenState extends State<SellScreen> {
     try {
       if (lan.client && (lan.pending != null || !await lan.check()))
         throw StateError(
-          'ตรวจสอบการเชื่อมต่อหรือบิลค้างในเมนู Wi-Fi ก่อนรับเงิน',
+          lan.pending != null
+              ? 'ตรวจบิลค้างที่เมนู Wi-Fi ก่อนรับเงิน'
+              : lan.syncError ?? 'เชื่อมต่อเครื่องหลักก่อนรับเงิน',
         );
       if (mounted) await _pay();
     } catch (e) {

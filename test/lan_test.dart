@@ -1,5 +1,9 @@
 import 'dart:io';
 
+import 'package:shared_preferences/shared_preferences.dart';
+import 'package:nayroy_pos/settings_service.dart';
+import 'package:nayroy_pos/promptpay.dart';
+
 import 'package:flutter_test/flutter_test.dart';
 import 'package:sqflite_common_ffi/sqflite_ffi.dart';
 import 'package:nayroy_pos/lan.dart';
@@ -87,6 +91,67 @@ void main() {
       final client = Lan()
         ..host = '127.0.0.1'
         ..key = host.key;
+      SharedPreferences.setMockInitialValues({});
+      final localSettings = client.settings;
+      localSettings
+        ..promptPayId = '0800000000'
+        ..shopName = 'เครื่องรอง'
+        ..printerType = PrinterType.lan
+        ..lanIp = '192.168.1.80'
+        ..paperMm = 80
+        ..openDrawerOnCash = false;
+      await localSettings.save();
+      localSettings.useProfile({});
+      expect(localSettings.promptPayId, isEmpty);
+      final image = File('${dir.path}/shoplogo.png');
+      await image.writeAsBytes([1, 2, 3, 4]);
+      host.settings
+        ..shopName = 'สาขาหลัก'
+        ..address = 'ตลาด'
+        ..phone = '123'
+        ..footer = 'ขอบคุณ'
+        ..logoPath = image.path
+        ..promptPayId = '0812345678';
+      expect(await client.check(), isTrue);
+      expect(localSettings.receiptProfile, host.settings.receiptProfile);
+      expect(localSettings.logoPath, isNot(image.path));
+      expect(await File(localSettings.logoPath).readAsBytes(), [1, 2, 3, 4]);
+      expect(localSettings.printerType, PrinterType.lan);
+      expect(localSettings.lanIp, '192.168.1.80');
+      expect(localSettings.paperMm, 80);
+      expect(localSettings.openDrawerOnCash, isFalse);
+      localSettings
+        ..shopName = 'override'
+        ..promptPayId = '0899999999'
+        ..paperMm = 58;
+      await localSettings.save();
+      expect(localSettings.receiptProfile, host.settings.receiptProfile);
+      final persisted = SettingsService();
+      await persisted.load();
+      expect(persisted.shopName, 'เครื่องรอง');
+      expect(persisted.promptPayId, '0800000000');
+      expect(persisted.paperMm, 58);
+      expect(await client.check(), isTrue);
+      await image.writeAsBytes([5, 6, 7]);
+      host.settings.promptPayId = '0890000000';
+      expect(await client.check(), isTrue);
+      expect(
+        promptPayPayload(localSettings.promptPayId, amountSatang: 2000),
+        promptPayPayload('0890000000', amountSatang: 2000),
+      );
+      expect(await File(localSettings.logoPath).readAsBytes(), [5, 6, 7]);
+      host.settings
+        ..logoPath = ''
+        ..promptPayId = '';
+      expect(await client.check(), isTrue);
+      expect(localSettings.logoPath, isEmpty);
+      expect(localSettings.promptPayId, isEmpty);
+      client.key = randomCode();
+      expect(await client.check(), isFalse);
+      expect(localSettings.promptPayId, isEmpty);
+      client.key = host.key;
+      localSettings.useProfile(null);
+      expect(localSettings.shopName, 'เครื่องรอง');
       await d.insert('lan_config', {
         'id': 1,
         'host': client.host,

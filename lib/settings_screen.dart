@@ -53,11 +53,13 @@ class _SettingsScreenState extends State<SettingsScreen> {
   Future<void> _save({bool quiet = false}) async {
     s.bleServiceUuid = bleService.text.trim();
     s.bleWriteUuid = bleWrite.text.trim();
-    s.shopName = shop.text.trim();
-    s.address = addr.text.trim();
-    s.phone = phone.text.trim();
-    s.footer = footer.text.trim();
-    s.promptPayId = pp.text.trim();
+    if (!s.paired) {
+      s.shopName = shop.text.trim();
+      s.address = addr.text.trim();
+      s.phone = phone.text.trim();
+      s.footer = footer.text.trim();
+      s.promptPayId = pp.text.trim();
+    }
     s.lanIp = ip.text.trim();
     s.lanPort = int.tryParse(port.text) ?? 9100;
     await s.save();
@@ -86,6 +88,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
   }
 
   Future<void> _pickLogo() async {
+    if (s.paired) return;
     try {
       final res = await FilePicker.pickFiles(
         type: FileType.custom,
@@ -95,6 +98,8 @@ class _SettingsScreenState extends State<SettingsScreen> {
       if (!mounted || res.isEmpty) return;
       final file = res.single;
       final bytes = await file.readAsBytes();
+      if (bytes.length > 20 * 1024 * 1024)
+        throw StateError('กรุณาเลือกโลโก้ไม่เกิน 20 MB');
       final dbPath = await getDatabasesPath();
       final ext = p.extension(file.name).isEmpty
           ? '.png'
@@ -122,6 +127,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
   }
 
   Future<void> _removeLogo() async {
+    if (s.paired) return;
     if (s.logoPath.isNotEmpty) {
       final f = File(s.logoPath);
       if (await f.exists()) {
@@ -401,6 +407,9 @@ class _SettingsScreenState extends State<SettingsScreen> {
   Widget build(BuildContext context) {
     final printer = context.read<PrinterService>();
 
+    final paired = context.select<SettingsService, bool>(
+      (value) => value.paired,
+    );
     Widget section(String t) => Padding(
       padding: const EdgeInsets.fromLTRB(0, 24, 0, 8),
       child: Text(
@@ -438,102 +447,169 @@ class _SettingsScreenState extends State<SettingsScreen> {
                   ListTile(
                     leading: const Icon(Icons.wifi),
                     title: const Text('ซิงก์ Wi-Fi และสำรองข้อมูล'),
-                    onTap: () => Navigator.push(
-                      context,
-                      MaterialPageRoute(builder: (_) => const LanScreen()),
-                    ),
+                    onTap: () async {
+                      final wasPaired = s.paired;
+                      await Navigator.push(
+                        context,
+                        MaterialPageRoute(builder: (_) => const LanScreen()),
+                      );
+                      if (mounted && wasPaired && !s.paired) {
+                        shop.text = s.shopName;
+                        addr.text = s.address;
+                        phone.text = s.phone;
+                        footer.text = s.footer;
+                        pp.text = s.promptPayId;
+                      }
+                    },
                   ),
-                  section('ข้อมูลร้าน (แสดงบนใบเสร็จ)'),
-                  const SizedBox(height: 4),
-                  if (s.logoPath.isNotEmpty &&
-                      File(s.logoPath).existsSync()) ...[
-                    Center(
-                      child: Column(
-                        children: [
-                          Container(
-                            constraints: const BoxConstraints(
-                              maxHeight: 100,
-                              maxWidth: 200,
-                            ),
-                            padding: const EdgeInsets.all(6),
-                            decoration: BoxDecoration(
-                              border: Border.all(color: Colors.grey.shade400),
-                              borderRadius: BorderRadius.circular(8),
-                            ),
-                            child: Image.file(
-                              File(s.logoPath),
-                              fit: BoxFit.contain,
-                            ),
-                          ),
-                          const SizedBox(height: 4),
-                          Wrap(
-                            alignment: WrapAlignment.center,
-                            spacing: 8,
+                  ListenableBuilder(
+                    listenable: s,
+                    builder: (context, _) {
+                      if (!s.paired) return const SizedBox.shrink();
+                      return Card(
+                        child: Padding(
+                          padding: const EdgeInsets.all(16),
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
                             children: [
-                              TextButton.icon(
-                                onPressed: _pickLogo,
-                                icon: const Icon(
-                                  Icons.photo_outlined,
-                                  size: 18,
+                              const ListTile(
+                                contentPadding: EdgeInsets.zero,
+                                leading: Icon(Icons.lock_outline),
+                                title: Text(
+                                  'ข้อมูลร้านและพร้อมเพย์จากเครื่องหลัก',
                                 ),
-                                label: const Text('เปลี่ยนโลโก้'),
+                                subtitle: Text(
+                                  'แก้ไขและบันทึกที่เครื่อง 1 • เครื่องพิมพ์และลิ้นชักตั้งค่าแยกกัน',
+                                ),
                               ),
-                              TextButton.icon(
-                                onPressed: _removeLogo,
-                                style: TextButton.styleFrom(
-                                  foregroundColor: Colors.red,
+                              if (!s.profileReady)
+                                const Text('กำลังรอข้อมูลจากเครื่องหลัก')
+                              else ...[
+                                if (s.logoPath.isNotEmpty)
+                                  Image.file(
+                                    File(s.logoPath),
+                                    height: 80,
+                                    errorBuilder: (_, __, ___) =>
+                                        const Text('แสดงโลโก้ไม่ได้'),
+                                  ),
+                                Text(
+                                  s.shopName,
+                                  style: Theme.of(context).textTheme.titleLarge,
                                 ),
-                                icon: const Icon(
-                                  Icons.delete_outline,
-                                  size: 18,
+                                Text('ที่อยู่  ${s.address}'),
+                                Text('โทรศัพท์  ${s.phone}'),
+                                Text('ท้ายใบเสร็จ  ${s.footer}'),
+                                Text(
+                                  'พร้อมเพย์  ${s.promptPayId.isEmpty ? "ยังไม่ได้ตั้งค่า" : s.promptPayId}',
                                 ),
-                                label: const Text('ลบโลโก้'),
+                              ],
+                              ListenableBuilder(
+                                listenable: lan,
+                                builder: (_, __) => Text(
+                                  lan.online
+                                      ? 'เชื่อมต่อแล้ว'
+                                      : lan.syncError ?? 'รอเชื่อมต่อ • ข้อมูลที่แสดงอาจไม่ใช่ค่าล่าสุด',
+                                ),
                               ),
                             ],
                           ),
-                        ],
+                        ),
+                      );
+                    },
+                  ),
+                  if (!paired) ...[
+                    section('ข้อมูลร้าน (แสดงบนใบเสร็จ)'),
+                    const SizedBox(height: 4),
+                    if (s.logoPath.isNotEmpty &&
+                        File(s.logoPath).existsSync()) ...[
+                      Center(
+                        child: Column(
+                          children: [
+                            Container(
+                              constraints: const BoxConstraints(
+                                maxHeight: 100,
+                                maxWidth: 200,
+                              ),
+                              padding: const EdgeInsets.all(6),
+                              decoration: BoxDecoration(
+                                border: Border.all(color: Colors.grey.shade400),
+                                borderRadius: BorderRadius.circular(8),
+                              ),
+                              child: Image.file(
+                                File(s.logoPath),
+                                fit: BoxFit.contain,
+                              ),
+                            ),
+                            const SizedBox(height: 4),
+                            Wrap(
+                              alignment: WrapAlignment.center,
+                              spacing: 8,
+                              children: [
+                                TextButton.icon(
+                                  onPressed: _pickLogo,
+                                  icon: const Icon(
+                                    Icons.photo_outlined,
+                                    size: 18,
+                                  ),
+                                  label: const Text('เปลี่ยนโลโก้'),
+                                ),
+                                TextButton.icon(
+                                  onPressed: _removeLogo,
+                                  style: TextButton.styleFrom(
+                                    foregroundColor: Colors.red,
+                                  ),
+                                  icon: const Icon(
+                                    Icons.delete_outline,
+                                    size: 18,
+                                  ),
+                                  label: const Text('ลบโลโก้'),
+                                ),
+                              ],
+                            ),
+                          ],
+                        ),
+                      ),
+                    ] else ...[
+                      Align(
+                        alignment: Alignment.centerLeft,
+                        child: OutlinedButton.icon(
+                          onPressed: _pickLogo,
+                          icon: const Icon(Icons.add_photo_alternate_outlined),
+                          label: const Text(
+                            'อัปโหลดโลโก้ร้าน (พิมพ์ตรงกลางด้านบนสลิป)',
+                          ),
+                        ),
+                      ),
+                    ],
+                    const SizedBox(height: 12),
+                    TextField(
+                      controller: shop,
+                      decoration: const InputDecoration(labelText: 'ชื่อร้าน'),
+                    ),
+                    TextField(
+                      controller: addr,
+                      decoration: const InputDecoration(labelText: 'ที่อยู่'),
+                    ),
+                    TextField(
+                      controller: phone,
+                      decoration: const InputDecoration(labelText: 'เบอร์โทร'),
+                    ),
+                    TextField(
+                      controller: footer,
+                      decoration: const InputDecoration(
+                        labelText: 'ข้อความท้ายใบเสร็จ',
                       ),
                     ),
-                  ] else ...[
-                    Align(
-                      alignment: Alignment.centerLeft,
-                      child: OutlinedButton.icon(
-                        onPressed: _pickLogo,
-                        icon: const Icon(Icons.add_photo_alternate_outlined),
-                        label: const Text(
-                          'อัปโหลดโลโก้ร้าน (พิมพ์ตรงกลางด้านบนสลิป)',
-                        ),
+                    section('รับเงินโอน'),
+                    TextField(
+                      controller: pp,
+                      keyboardType: TextInputType.number,
+                      decoration: const InputDecoration(
+                        labelText: 'เลขพร้อมเพย์ (เบอร์โทร 10 หลัก หรือ เลขบัตร 13 หลัก)',
+                        helperText: 'ใช้สร้าง QR พร้อมยอดเงินตอนชำระ — QR สร้างในเครื่อง ไม่ต้องใช้เน็ต',
                       ),
                     ),
                   ],
-                  const SizedBox(height: 12),
-                  TextField(
-                    controller: shop,
-                    decoration: const InputDecoration(labelText: 'ชื่อร้าน'),
-                  ),
-                  TextField(
-                    controller: addr,
-                    decoration: const InputDecoration(labelText: 'ที่อยู่'),
-                  ),
-                  TextField(
-                    controller: phone,
-                    decoration: const InputDecoration(labelText: 'เบอร์โทร'),
-                  ),
-                  TextField(
-                    controller: footer,
-                    decoration: const InputDecoration(
-                      labelText: 'ข้อความท้ายใบเสร็จ',
-                    ),
-                  ),
-                  section('รับเงินโอน'),
-                  TextField(
-                    controller: pp,
-                    keyboardType: TextInputType.number,
-                    decoration: const InputDecoration(
-                      labelText: 'เลขพร้อมเพย์ (เบอร์โทร 10 หลัก หรือ เลขบัตร 13 หลัก)',
-                      helperText: 'ใช้สร้าง QR พร้อมยอดเงินตอนชำระ — QR สร้างในเครื่อง ไม่ต้องใช้เน็ต',
-                    ),
-                  ),
                   section('เครื่องพิมพ์ใบเสร็จ + ลิ้นชักเก็บเงิน'),
                   OutlinedButton.icon(
                     onPressed: () => _run(_useJhpA1UsbProfile),

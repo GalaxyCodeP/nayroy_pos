@@ -181,6 +181,11 @@ class _LanScreenState extends State<LanScreen> {
                       : 'ใช้งานเครื่องเดียว',
                   style: Theme.of(context).textTheme.titleLarge,
                 ),
+                if (lan.client && lan.syncError != null)
+                  Text(
+                    lan.syncError!,
+                    style: const TextStyle(color: Colors.red),
+                  ),
                 if (working) const LinearProgressIndicator(),
                 if (message.isNotEmpty)
                   Padding(
@@ -205,7 +210,7 @@ class _LanScreenState extends State<LanScreen> {
                 ],
                 if (!lan.client) ...[
                   const Text(
-                    'ข้อมูลสินค้า หมวดหมู่ สต๊อก และบิล • เก็บไฟล์สำรองไว้ในที่ปลอดภัยนอกเครื่อง การตั้งค่าร้านและเครื่องพิมพ์แยกกัน',
+                    'ข้อมูลสินค้า หมวดหมู่ สต๊อก และบิล • เก็บไฟล์สำรองไว้ในที่ปลอดภัยนอกเครื่อง ไฟล์สำรองไม่รวมข้อมูลร้าน พร้อมเพย์ และอุปกรณ์',
                   ),
                   OutlinedButton(
                     onPressed: () => run(
@@ -295,7 +300,7 @@ class _LanScreenState extends State<LanScreen> {
                 if (!lan.master) ...[
                   const Divider(),
                   const Text(
-                    'เครื่อง 2 ใช้สินค้าและบิลจากเครื่องหลัก จัดการสินค้าและยกเลิกบิลที่เครื่อง 1 เท่านั้น ตั้งค่าพร้อมเพย์และเครื่องพิมพ์ให้ถูกต้องก่อนขาย',
+                    'เครื่อง 2 ใช้สินค้าและบิลจากเครื่องหลัก จัดการสินค้าและยกเลิกบิลที่เครื่อง 1 เท่านั้น ข้อมูลร้านและพร้อมเพย์มาจากเครื่อง 1 • ตั้งค่าเครื่องพิมพ์และลิ้นชักแยกที่แต่ละเครื่อง',
                   ),
                   if (pos.items.isEmpty || lan.client) ...[
                     FilledButton.icon(

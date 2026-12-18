@@ -9,12 +9,64 @@ class SettingsService extends ChangeNotifier {
   Future<SharedPreferences> _prefs() async =>
       _p ??= await SharedPreferences.getInstance();
 
-  String shopName = 'หลานนายร้อย';
-  String logoPath = '';
-  String address = '';
-  String phone = '';
-  String footer = 'ขอบคุณที่อุดหนุนค่ะ';
-  String promptPayId = '';
+  String get shopName =>
+      _shared == null ? _shopName : (_shared!['shopName'] ?? '');
+  set shopName(String value) {
+    if (_shared == null) _shopName = value;
+  }
+
+  String _shopName = 'หลานนายร้อย';
+  String get logoPath =>
+      _shared == null ? _logoPath : (_shared!['logoPath'] ?? '');
+  set logoPath(String value) {
+    if (_shared == null) _logoPath = value;
+  }
+
+  String _logoPath = '';
+  String get address =>
+      _shared == null ? _address : (_shared!['address'] ?? '');
+  set address(String value) {
+    if (_shared == null) _address = value;
+  }
+
+  String _address = '';
+  String get phone => _shared == null ? _phone : (_shared!['phone'] ?? '');
+  set phone(String value) {
+    if (_shared == null) _phone = value;
+  }
+
+  String _phone = '';
+  String get footer => _shared == null ? _footer : (_shared!['footer'] ?? '');
+  set footer(String value) {
+    if (_shared == null) _footer = value;
+  }
+
+  String _footer = 'ขอบคุณที่อุดหนุนค่ะ';
+  String get promptPayId =>
+      _shared == null ? _promptPayId : (_shared!['promptPayId'] ?? '');
+  set promptPayId(String value) {
+    if (_shared == null) _promptPayId = value;
+  }
+
+  String _promptPayId = '';
+
+  // A paired terminal reads the host profile without overwriting local preferences.
+  Map<String, String>? _shared;
+  bool get paired => _shared != null;
+  bool get profileReady => _shared?.isNotEmpty ?? true;
+  void useProfile(Map<String, String>? profile) {
+    if (mapEquals(_shared, profile)) return;
+    _shared = profile == null ? null : Map.unmodifiable(profile);
+    notifyListeners();
+  }
+
+  Map<String, String> get receiptProfile => {
+    'shopName': shopName,
+    'address': address,
+    'phone': phone,
+    'footer': footer,
+    'promptPayId': promptPayId,
+  };
 
   PrinterType printerType = PrinterType.none;
   String lanIp = '';
@@ -120,12 +172,14 @@ class SettingsService extends ChangeNotifier {
 
   Future<void> save() async {
     final p = await _prefs();
-    await p.setString('shopName', shopName);
-    await p.setString('logoPath', logoPath);
-    await p.setString('address', address);
-    await p.setString('phone', phone);
-    await p.setString('footer', footer);
-    await p.setString('promptPayId', promptPayId);
+    if (!paired) {
+      await p.setString('shopName', _shopName);
+      await p.setString('logoPath', _logoPath);
+      await p.setString('address', _address);
+      await p.setString('phone', _phone);
+      await p.setString('footer', _footer);
+      await p.setString('promptPayId', _promptPayId);
+    }
     await p.setInt('printerType', printerType.index);
     await p.setString('lanIp', lanIp);
     await p.setInt('lanPort', lanPort);

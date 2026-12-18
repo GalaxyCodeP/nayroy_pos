@@ -87,6 +87,7 @@ Future<void> main() async {
   }
 
   try {
+    lan.settings = settings;
     await lan.init();
   } catch (_) {
     runApp(
