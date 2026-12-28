@@ -50,7 +50,7 @@ class AppDatabase {
             available_for_sale INTEGER NOT NULL DEFAULT 1
           )''');
         await d.execute(
-          "CREATE UNIQUE INDEX idx_products_barcode ON products(barcode) WHERE barcode <> ''",
+          "CREATE INDEX idx_products_barcode ON products(barcode) WHERE barcode <> ''",
         );
         await d.execute('''
           CREATE TABLE sales(
@@ -116,6 +116,16 @@ class AppDatabase {
         'ALTER TABLE products ADD COLUMN available_for_sale INTEGER NOT NULL DEFAULT 1',
       );
     }
+    final indexes = await d.rawQuery("PRAGMA index_list('products')");
+    final hasUniqueBarcode = indexes.any(
+      (r) => r['name'] == 'idx_products_barcode' && r['unique'] == 1,
+    );
+    if (hasUniqueBarcode) {
+      await d.execute('DROP INDEX IF EXISTS idx_products_barcode');
+    }
+    await d.execute(
+      "CREATE INDEX IF NOT EXISTS idx_products_barcode ON products(barcode) WHERE barcode <> ''",
+    );
     await d.execute('''
       CREATE TABLE IF NOT EXISTS sales(
         id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -231,19 +241,25 @@ class AppDatabase {
     return rows.map(Product.fromMap).toList();
   }
 
-  Future<Product?> findByBarcode(String barcode) async {
+  Future<List<Product>> findAllByBarcode(String barcode) async {
     final clean = normalizeBarcode(barcode.trim());
+    if (clean.isEmpty) return [];
     final d = await db;
     final rows = await d.query(
       'products',
       where: 'barcode = ?',
       whereArgs: [clean],
-      limit: 1,
+      orderBy: 'name COLLATE NOCASE',
     );
-    return rows.isEmpty ? null : Product.fromMap(rows.first);
+    return rows.map(Product.fromMap).toList();
   }
 
-  /// คืนค่า id ของสินค้า; throw ถ้าบาร์โค้ดซ้ำ
+  Future<Product?> findByBarcode(String barcode) async {
+    final list = await findAllByBarcode(barcode);
+    return list.isEmpty ? null : list.first;
+  }
+
+  /// คืนค่า id ของสินค้า (รองรับบาร์โค้ดซ้ำ)
   Future<int> saveProduct(Product pr) async {
     final cleanBarcode = normalizeBarcode(pr.barcode.trim());
     final normalizedPr = pr.barcode != cleanBarcode

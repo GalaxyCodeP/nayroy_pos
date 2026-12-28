@@ -114,13 +114,26 @@ class _SellScreenState extends State<SellScreen> {
     final cleanCode = normalizeBarcode(code.trim());
     if (!mounted || !(ModalRoute.of(context)?.isCurrent ?? true)) return;
     _search.clear();
-    final p = lan.client
-        ? catalog.where((p) => p.barcode == cleanCode).firstOrNull
-        : await AppDatabase.instance.findByBarcode(cleanCode);
+    final matches = lan.client
+        ? catalog.where((p) => p.barcode == cleanCode).toList()
+        : await AppDatabase.instance.findAllByBarcode(cleanCode);
     if (!mounted) return;
-    if (p != null) {
-      _addToCart(p);
+    if (matches.length == 1) {
+      _addToCart(matches.first);
       _load();
+      return;
+    }
+    if (matches.length > 1) {
+      final picked = await showBarcodeProductPickerDialog(
+        context,
+        barcode: cleanCode,
+        products: matches,
+      );
+      if (!mounted) return;
+      if (picked != null) {
+        _addToCart(picked);
+        _load();
+      }
       return;
     }
     if (lan.client) {
@@ -319,20 +332,24 @@ class _SellScreenState extends State<SellScreen> {
     );
     pos.clear();
     if (mounted) _load();
-    // แสดงหน้าต่างเงินทอน ค้างไว้จนกว่าผู้ใช้จะกดปิดเอง (เฉพาะเงินสด)
+    // แสดงหน้าต่างเงินทอน ค้างไว้จนกว่าผู้ใช้จะเลือกว่าจะพิมพ์ใบเสร็จหรือไม่ (เฉพาะเงินสด)
     // และเปิดลิ้นชักพร้อมกันเลย เพื่อให้ทอนเงินได้ทันที
+    bool shouldPrint = settings.autoPrint;
+    bool askedPrint = false;
     if (res.method == 'cash') {
       final kick = settings.openDrawerOnCash;
       if (kick && settings.printerType != PrinterType.none) {
         unawaited(printer.openDrawer().catchError((_) {}));
       }
-      if (mounted)
-        await showChangeDialog(
+      if (mounted) {
+        askedPrint = true;
+        shouldPrint = await showChangeDialog(
           context,
           received: res.received,
           change: res.change,
           total: saved.total,
         );
+      }
     }
 
     // ลิ้นชักเงินสด: เปิดแล้วตอน showChangeDialog ด้านบน จึงไม่ต้องเปิดซ้ำที่นี่
@@ -347,25 +364,35 @@ class _SellScreenState extends State<SellScreen> {
       ),
     );
 
-    if (settings.printerType != PrinterType.none) {
-      // เงินสด: เปิดลิ้นชักก่อนหน้านี้แล้ว ส่ง openDrawer: false เพื่อไม่เปิดซ้ำ
-      // โอน/พร้อมเพย์: ไม่เปิดลิ้นชัก
-      final job = settings.autoPrint
-          ? printer.printReceipt(saved, items, openDrawer: false)
-          : Future<void>.value();
-      unawaited(
-        job.catchError((Object e) {
-          messenger.showSnackBar(
-            SnackBar(
-              content: Text(
-                'พิมพ์ไม่สำเร็จ: $e (บิลถูกบันทึกแล้ว พิมพ์ซ้ำได้ที่หน้า ประวัติ)',
+    if (shouldPrint) {
+      if (settings.printerType != PrinterType.none) {
+        // เงินสด: เปิดลิ้นชักก่อนหน้านี้แล้ว ส่ง openDrawer: false เพื่อไม่เปิดซ้ำ
+        // โอน/พร้อมเพย์: ไม่เปิดลิ้นชัก
+        final job = printer.printReceipt(saved, items, openDrawer: false);
+        unawaited(
+          job.catchError((Object e) {
+            messenger.showSnackBar(
+              SnackBar(
+                content: Text(
+                  'พิมพ์ไม่สำเร็จ: $e (บิลถูกบันทึกแล้ว พิมพ์ซ้ำได้ที่หน้า ประวัติ)',
+                ),
+                backgroundColor: Colors.red[700],
+                duration: const Duration(seconds: 6),
               ),
-              backgroundColor: Colors.red[700],
-              duration: const Duration(seconds: 6),
+            );
+          }),
+        );
+      } else if (askedPrint) {
+        messenger.showSnackBar(
+          SnackBar(
+            content: const Text(
+              'ยังไม่ได้ตั้งค่าเครื่องพิมพ์ (บิลถูกบันทึกแล้ว)',
             ),
-          );
-        }),
-      );
+            backgroundColor: Colors.orange[800],
+            duration: const Duration(seconds: 4),
+          ),
+        );
+      }
     }
   }
 

@@ -149,8 +149,8 @@ Future<Product?> showProductDialog(BuildContext context,
                     categoryId: pr.categoryId,
                     availableForSale: pr.availableForSale));
           }
-        } catch (_) {
-          setS(() => error = 'บาร์โค้ดนี้มีอยู่ในระบบแล้ว');
+        } catch (e) {
+          setS(() => error = 'บันทึกสินค้าไม่สำเร็จ: $e');
         }
       }
 
@@ -378,17 +378,18 @@ class _PayDialogState extends State<_PayDialog> {
   }
 }
 
-/// แสดงยอดรับและเงินทอน — ค้างไว้จนกว่าผู้ใช้จะกดปิด
-Future<void> showChangeDialog(
+/// แสดงยอดรับและเงินทอน — ค้างไว้จนกว่าผู้ใช้จะเลือกว่าจะพิมพ์ใบเสร็จหรือไม่
+/// คืนค่า true หากผู้ใช้เลือกพิมพ์ใบเสร็จ, false หากเลือกไม่พิมพ์
+Future<bool> showChangeDialog(
   BuildContext context, {
   required int received,
   required int change,
   required int total,
-}) {
+}) async {
   // ปิดแป้นพิมพ์เมื่อ dialog เปิด
   FocusManager.instance.primaryFocus?.unfocus();
 
-  return showDialog<void>(
+  final result = await showDialog<bool>(
     context: context,
     barrierDismissible: false,
     builder: (ctx) => AlertDialog(
@@ -444,17 +445,160 @@ Future<void> showChangeDialog(
       actionsAlignment: MainAxisAlignment.center,
       actions: [
         SizedBox(
-          width: double.infinity,
-          child: FilledButton.icon(
-            style: FilledButton.styleFrom(
-              padding: const EdgeInsets.symmetric(vertical: 19),
-              textStyle:
-                  const TextStyle(fontSize: 22, fontWeight: FontWeight.bold),
-            ),
-            icon: const Icon(Icons.close, size: 28),
-            label: const Text('ปิด'),
-            onPressed: () => Navigator.pop(ctx),
+          width: 528,
+          child: Row(
+            children: [
+              Expanded(
+                child: OutlinedButton.icon(
+                  style: OutlinedButton.styleFrom(
+                    padding: const EdgeInsets.symmetric(vertical: 19),
+                    textStyle: const TextStyle(
+                      fontSize: 22,
+                      fontWeight: FontWeight.bold,
+                    ),
+                    side: BorderSide(color: Colors.grey.shade500, width: 1.5),
+                    foregroundColor: Colors.grey.shade800,
+                  ),
+                  icon: const Icon(Icons.close, size: 28),
+                  label: const Text('ไม่พิมพ์'),
+                  onPressed: () => Navigator.pop(ctx, false),
+                ),
+              ),
+              const SizedBox(width: 12),
+              Expanded(
+                child: FilledButton.icon(
+                  style: FilledButton.styleFrom(
+                    padding: const EdgeInsets.symmetric(vertical: 19),
+                    textStyle: const TextStyle(
+                      fontSize: 22,
+                      fontWeight: FontWeight.bold,
+                    ),
+                  ),
+                  icon: const Icon(Icons.print, size: 28),
+                  label: const Text('พิมพ์ใบเสร็จ'),
+                  onPressed: () => Navigator.pop(ctx, true),
+                ),
+              ),
+            ],
           ),
+        ),
+      ],
+    ),
+  );
+  return result ?? false;
+}
+
+/// แสดงรายการสินค้าเมื่อยิงบาร์โค้ด/QR Code แล้วพบหลายรายการที่ซ้ำกัน
+Future<Product?> showBarcodeProductPickerDialog(
+  BuildContext context, {
+  required String barcode,
+  required List<Product> products,
+}) {
+  FocusManager.instance.primaryFocus?.unfocus();
+  return showDialog<Product>(
+    context: context,
+    builder: (ctx) => AlertDialog(
+      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(20)),
+      title: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          const Row(
+            children: [
+              Icon(Icons.qr_code_scanner, size: 28),
+              SizedBox(width: 10),
+              Text('เลือกสินค้า'),
+            ],
+          ),
+          const SizedBox(height: 4),
+          Text(
+            'บาร์โค้ด: $barcode (${products.length} รายการ)',
+            style: Theme.of(ctx).textTheme.bodyMedium?.copyWith(
+                  color: Colors.grey[700],
+                ),
+          ),
+        ],
+      ),
+      content: SizedBox(
+        width: 480,
+        child: ConstrainedBox(
+          constraints: const BoxConstraints(maxHeight: 420),
+          child: ListView.separated(
+            shrinkWrap: true,
+            itemCount: products.length,
+            separatorBuilder: (_, _) => const SizedBox(height: 8),
+            itemBuilder: (_, i) {
+              final p = products[i];
+              return Card(
+                margin: EdgeInsets.zero,
+                elevation: 0,
+                shape: RoundedRectangleBorder(
+                  borderRadius: BorderRadius.circular(12),
+                  side: BorderSide(color: Colors.grey.shade300),
+                ),
+                child: ListTile(
+                  shape: RoundedRectangleBorder(
+                    borderRadius: BorderRadius.circular(12),
+                  ),
+                  contentPadding: const EdgeInsets.symmetric(
+                    horizontal: 16,
+                    vertical: 6,
+                  ),
+                  title: Row(
+                    children: [
+                      Expanded(
+                        child: Text(
+                          p.name,
+                          style: const TextStyle(
+                            fontSize: 18,
+                            fontWeight: FontWeight.w600,
+                          ),
+                        ),
+                      ),
+                      if (!p.availableForSale)
+                        Container(
+                          margin: const EdgeInsets.only(left: 8),
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: 8,
+                            vertical: 2,
+                          ),
+                          decoration: BoxDecoration(
+                            color: Colors.red.shade50,
+                            borderRadius: BorderRadius.circular(6),
+                            border: Border.all(color: Colors.red.shade200),
+                          ),
+                          child: Text(
+                            'ปิดการขาย',
+                            style: TextStyle(
+                              fontSize: 12,
+                              color: Colors.red.shade700,
+                              fontWeight: FontWeight.w600,
+                            ),
+                          ),
+                        ),
+                    ],
+                  ),
+                  trailing: Text(
+                    '${money(p.price)} บาท',
+                    style: TextStyle(
+                      fontSize: 18,
+                      fontWeight: FontWeight.bold,
+                      color: p.availableForSale
+                          ? Colors.green.shade700
+                          : Colors.grey,
+                    ),
+                  ),
+                  onTap: () => Navigator.pop(ctx, p),
+                ),
+              );
+            },
+          ),
+        ),
+      ),
+      actions: [
+        TextButton(
+          onPressed: () => Navigator.pop(ctx),
+          child: const Text('ยกเลิก'),
         ),
       ],
     ),
