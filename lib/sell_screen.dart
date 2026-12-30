@@ -332,8 +332,8 @@ class _SellScreenState extends State<SellScreen> {
     );
     pos.clear();
     if (mounted) _load();
-    // แสดงหน้าต่างเงินทอน ค้างไว้จนกว่าผู้ใช้จะเลือกว่าจะพิมพ์ใบเสร็จหรือไม่ (เฉพาะเงินสด)
-    // และเปิดลิ้นชักพร้อมกันเลย เพื่อให้ทอนเงินได้ทันที
+    // เปิดลิ้นชักทันทีเฉพาะเงินสดเพื่อให้ทอนเงินได้เร็ว
+    // และแสดงหน้าต่างรับเงินสำเร็จพร้อมตัวเลือกพิมพ์/ไม่พิมพ์ทั้งเงินสดและพร้อมเพย์
     bool shouldPrint = settings.autoPrint;
     bool askedPrint = false;
     if (res.method == 'cash') {
@@ -341,15 +341,16 @@ class _SellScreenState extends State<SellScreen> {
       if (kick && settings.printerType != PrinterType.none) {
         unawaited(printer.openDrawer().catchError((_) {}));
       }
-      if (mounted) {
-        askedPrint = true;
-        shouldPrint = await showChangeDialog(
-          context,
-          received: res.received,
-          change: res.change,
-          total: saved.total,
-        );
-      }
+    }
+    if (mounted) {
+      askedPrint = true;
+      shouldPrint = await showChangeDialog(
+        context,
+        received: res.received,
+        change: res.change,
+        total: saved.total,
+        method: res.method,
+      );
     }
 
     // ลิ้นชักเงินสด: เปิดแล้วตอน showChangeDialog ด้านบน จึงไม่ต้องเปิดซ้ำที่นี่

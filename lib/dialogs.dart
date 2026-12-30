@@ -378,16 +378,18 @@ class _PayDialogState extends State<_PayDialog> {
   }
 }
 
-/// แสดงยอดรับและเงินทอน — ค้างไว้จนกว่าผู้ใช้จะเลือกว่าจะพิมพ์ใบเสร็จหรือไม่
+/// แสดงผลการรับเงิน (เงินสด / พร้อมเพย์) — ค้างไว้จนกว่าผู้ใช้จะเลือกว่าจะพิมพ์ใบเสร็จหรือไม่
 /// คืนค่า true หากผู้ใช้เลือกพิมพ์ใบเสร็จ, false หากเลือกไม่พิมพ์
 Future<bool> showChangeDialog(
   BuildContext context, {
   required int received,
   required int change,
   required int total,
+  String method = 'cash',
 }) async {
   // ปิดแป้นพิมพ์เมื่อ dialog เปิด
   FocusManager.instance.primaryFocus?.unfocus();
+  final isCash = method == 'cash';
 
   final result = await showDialog<bool>(
     context: context,
@@ -415,7 +417,24 @@ Future<bool> showChangeDialog(
             const SizedBox(height: 10),
             _moneyRow('ยอดชำระ', total, Colors.black87),
             const SizedBox(height: 14),
-            _moneyRow('รับเงินมา', received, Colors.blueGrey),
+            if (isCash)
+              _moneyRow('รับเงินมา', received, Colors.blueGrey)
+            else
+              const Row(
+                mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                children: [
+                  Text('วิธีชำระ',
+                      style: TextStyle(fontSize: 22, color: Colors.blueGrey)),
+                  Text(
+                    'พร้อมเพย์',
+                    style: TextStyle(
+                      fontSize: 24,
+                      fontWeight: FontWeight.w600,
+                      color: Colors.blueGrey,
+                    ),
+                  ),
+                ],
+              ),
             const SizedBox(height: 20),
             Container(
               width: double.infinity,
@@ -426,11 +445,13 @@ Future<bool> showChangeDialog(
                 border: Border.all(color: Colors.green, width: 2.5),
               ),
               child: Column(children: [
-                const Text('เงินทอน',
-                    style: TextStyle(fontSize: 22, color: Colors.green)),
+                Text(
+                  isCash ? 'เงินทอน' : 'รับชำระเรียบร้อย (พร้อมเพย์)',
+                  style: const TextStyle(fontSize: 22, color: Colors.green),
+                ),
                 const SizedBox(height: 8),
                 Text(
-                  '${money(change, always2: true)} บาท',
+                  '${money(isCash ? change : total, always2: true)} บาท',
                   style: const TextStyle(
                     fontSize: 58,
                     fontWeight: FontWeight.bold,
